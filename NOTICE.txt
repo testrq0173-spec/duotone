@@ -1,0 +1,5 @@
+Duotone is free software under the GNU General Public License, version 3 (LICENSE).
+
+It is a changed version (December 2026) of ytm-rs, copyright its authors: grapedjuice and
+contributors, https://github.com/grapedjuice/ytm-rs. Whoever is given this program may
+also have its source code, under the same license.
