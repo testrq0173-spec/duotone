@@ -264,6 +264,10 @@ void main() {
       }
       await Future<void>.delayed(const Duration(milliseconds: 200));
     });
-    await tester.pump(const Duration(minutes: 1));
+    // The look for Chromecast speakers ends partly in real time, partly in the test's.
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump(const Duration(minutes: 1));
+    }
   }, timeout: const Timeout(Duration(seconds: 60)));
 }
