@@ -8,12 +8,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/library.dart';
 import '../data/models.dart';
 import '../data/settings.dart';
 import '../data/words.dart';
 import 'jam.dart' show jamTrack, peerTrack;
 import 'play_queue.dart';
 import 'player.dart';
+import 'seal.dart';
 
 /// What the phone calls itself.
 Future<String> deviceName() async {
@@ -32,6 +34,9 @@ class PeerDevice {
   String name;
   bool phone;
   bool ready = false;
+
+  /// The code both screens show while one asks to be let in.
+  String code = '';
   InternetAddress? _address;
   int _port = 0;
   final DateTime _first = DateTime.now();
@@ -64,28 +69,43 @@ class _Link {
 
   /// This end opened it.
   final bool ours;
-  final nonce = _random(16);
+  late final Half half;
+  late final String hello;
+  String? theirHello;
+  Joined? sealed;
+
+  /// What the other end says it is, once all is sealed.
+  Map<String, dynamic>? them;
+  String code = '';
   final opened = DateTime.now();
   DateTime heard = DateTime.now();
   PeerDevice? peer;
   bool ready = false;
   bool asked = false;
   bool asks = false;
+
+  /// It keeps its library the same as this one's.
+  bool syncs = false;
   String? queue;
 
+  /// Sealing takes a moment: one after the other, as they were said and heard.
+  Future<void> _out = Future.value();
+  Future<void> _in = Future.value();
+
   void send(Map<String, Object?> m) {
-    try {
-      socket.add(jsonEncode(m));
-    } catch (e) {
+    final text = jsonEncode(m);
+    _out = _out.then((_) async => socket.add(await sealed!.out.close(text))).catchError((Object e) {
       debugPrint('connect: $e');
-    }
+    });
   }
+
+  void hear(Future<void> Function() act, void Function(Object e) broken) =>
+      _in = _in.then((_) => act()).catchError(broken);
 }
 
-String _random(int bytes) {
-  final r = Random.secure();
-  return [for (var i = 0; i < bytes; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
-}
+String _random(int bytes) => hex(randomBytes(bytes));
+
+const _version = 2;
 
 const _find = 26542;
 const _announceEvery = Duration(seconds: 5);
@@ -100,7 +120,8 @@ const _channel = MethodChannel('duotone/wifi');
 /// Duotone on the same network: phones and computers that find each other and control each
 /// other's music. The PC's end, and how it works, is in `src/connect.rs` there.
 class Connect extends ChangeNotifier {
-  Connect(this._player, this._settings, this._prefs, {this.name = 'Duotone', this.findPort = _find}) {
+  Connect(this._player, this._settings, this._prefs, {this.name = 'Duotone', this.findPort = _find, this.library}) {
+    library?.onNews = (changes) => _tellLibrary(changes);
     _player
       ..addListener(_changed)
       ..onAwayStart = _playThere;
@@ -113,6 +134,9 @@ class Connect extends ChangeNotifier {
   final SharedPreferences _prefs;
   final String name;
 
+  /// Kept the same as that of the listener's other devices.
+  final Library? library;
+
   /// Where devices are looked for; 0 for a test that stays off the network.
   final int findPort;
 
@@ -122,11 +146,45 @@ class Connect extends ChangeNotifier {
     return id;
   }();
 
-  /// The keys shared with those let in.
-  late final Map<String, String> _keys = (jsonDecode(_prefs.getString('connectKeys') ?? '{}') as Map).cast();
+  /// The keys shared with those let in. (`connectKeys` were 1.1's, which went over the
+  /// network as they are.)
+  late final Map<String, String> _keys = (jsonDecode(_prefs.getString('connectSealedKeys') ?? '{}') as Map).cast();
   void _learn(String id, String key) {
     _keys[id] = key;
-    unawaited(_prefs.setString('connectKeys', jsonEncode(_keys)));
+    unawaited(_prefs.setString('connectSealedKeys', jsonEncode(_keys)));
+  }
+
+  /// Those whose library is kept the same as this one's, as far as this end goes.
+  late final Set<String> _sync = {...?_prefs.getStringList('connectSync')};
+  bool syncs(PeerDevice p) => _sync.contains(p.id);
+
+  void setSync(PeerDevice p, {required bool on}) {
+    if (on == _sync.contains(p.id)) return;
+    _wantSync(p.id, on: on);
+    final l = _linkTo(p.id, ready: true);
+    l?.send({'t': 'sync', 'on': on});
+    if (on && l != null && l.syncs) _have(l);
+    notifyListeners();
+  }
+
+  void _wantSync(String id, {required bool on}) {
+    on ? _sync.add(id) : _sync.remove(id);
+    unawaited(_prefs.setStringList('connectSync', [..._sync]));
+  }
+
+  void _have(_Link l) {
+    if (library case final own?) l.send({'t': 'have', ...own.have()});
+  }
+
+  /// What changed in the library, to those who keep theirs the same.
+  void _tellLibrary(Map<String, dynamic> changes, {_Link? but}) {
+    final to = [..._links.where((l) => l != but && l.ready && l.syncs && _sync.contains(l.peer!.id))];
+    if (to.isEmpty) return;
+    for (final part in Library.parts(changes)) {
+      for (final l in to) {
+        l.send({'t': 'library', ...part});
+      }
+    }
   }
 
   final _messages = StreamController<String>.broadcast();
@@ -250,7 +308,7 @@ class Connect extends ChangeNotifier {
 
   List<int> _me({required bool re}) => utf8.encode(
     jsonEncode({
-      'duotone': 1,
+      'duotone': _version,
       'id': _id,
       'name': name,
       'kind': 'phone',
@@ -289,7 +347,7 @@ class Connect extends ChangeNotifier {
       return;
     }
     final (id, port) = (j['id'], j['port']);
-    if (j['duotone'] != 1 || id is! String || id == _id || id.isEmpty || id.length > 64 || port is! int) return;
+    if (j['duotone'] != _version || id is! String || id == _id || id.isEmpty || id.length > 64 || port is! int) return;
     if (j['re'] != true) {
       try {
         _udp?.send(_me(re: true), d.address, d.port);
@@ -329,7 +387,9 @@ class Connect extends ChangeNotifier {
       unawaited(_announce());
     }
     for (final l in [..._links]) {
-      if (now.difference(l.heard) > _silentAfter || !l.ready && now.difference(l.opened) > _strangerStays) {
+      if (l.peer == null) {
+        if (now.difference(l.opened) > const Duration(seconds: 6)) _close(l);
+      } else if (now.difference(l.heard) > _silentAfter || !l.ready && now.difference(l.opened) > _strangerStays) {
         _close(l);
       } else if (now.second % 5 == 0) {
         l.send({'t': 'ping'});
@@ -370,7 +430,7 @@ class Connect extends ChangeNotifier {
         'ws://${address.address}:${p._port}/',
         customClient: client,
       ).timeout(const Duration(seconds: 6));
-      run == _run ? _carry(s, ours: true) : unawaited(s.close());
+      run == _run ? await _carry(s, ours: true) : unawaited(s.close());
     } catch (e) {
       debugPrint('connect: ${p.name}: $e');
     } finally {
@@ -384,26 +444,73 @@ class Connect extends ChangeNotifier {
       r.response.statusCode = HttpStatus.forbidden;
       return r.response.close().then((_) {});
     }
-    _carry(await WebSocketTransformer.upgrade(r), ours: false);
+    await _carry(await WebSocketTransformer.upgrade(r), ours: false);
   }
 
-  void _carry(WebSocket socket, {required bool ours}) {
+  Future<void> _carry(WebSocket socket, {required bool ours}) async {
     final l = _Link(socket, ours: ours);
     _links.add(l);
-    l.send({'t': 'hello', 'v': 1, 'id': _id, 'name': name, 'kind': 'phone', 'nonce': l.nonce});
     socket.listen(
-      (m) {
-        if (m is! String || m.length > 4 << 20 || !_links.contains(l)) return;
-        try {
-          l.heard = DateTime.now();
-          _got(l, jsonDecode(m) as Map<String, dynamic>);
-        } catch (e) {
-          debugPrint('connect: $e'); // Something a newer version says, or nonsense.
-        }
-      },
+      (m) => l.hear(() => _hear(l, m), (e) {
+        debugPrint('connect: $e');
+        _close(l);
+      }),
       onDone: () => _close(l),
       onError: (Object _) => _close(l),
     );
+    // Before anything that was heard meanwhile.
+    final ready = l._in;
+    l._in = _greeting(l).then((_) => ready);
+    await l._in;
+  }
+
+  Future<void> _greeting(_Link l) async {
+    l.half = await Half.make();
+    l.hello = jsonEncode({
+      'v': _version,
+      'id': _id,
+      'name': name,
+      'kind': 'phone',
+      'key': l.half.public,
+      if (l.ours) 'commit': commit(l.half.number) else 'number': hex(l.half.number),
+    });
+    if (l.ours) l.socket.add(l.hello);
+  }
+
+  Future<void> _hear(_Link l, Object? m) async {
+    if (!_links.contains(l)) return;
+    final s = l.sealed;
+    if (s == null) {
+      // Its greeting; after this one all is sealed.
+      if (m is! String || m.length > 4096) throw const FormatException('not a greeting');
+      l.theirHello = m;
+      final them = jsonDecode(m) as Map<String, dynamic>;
+      if (!l.ours) l.socket.add(l.hello);
+      final (first, second) = l.ours ? (l.hello, m) : (m, l.hello);
+      final joined = l.sealed = l.half.join('${them['key']}', first, second, opener: l.ours);
+      l.them = them;
+      if (!l.ours) return;
+      l
+        ..code = joined.code(l.half.number)
+        ..send({'t': 'open', 'number': hex(l.half.number)});
+      return _met(l);
+    }
+    if (m is! List<int> || m.length > 8 << 20) throw const FormatException('not sealed');
+    final text = await s.into.open(m);
+    if (!_links.contains(l)) return;
+    l.heard = DateTime.now();
+    if (l.peer == null) {
+      // The opener's number, which it can't pick now that it has seen this end's.
+      final number = unhex('${(jsonDecode(text) as Map)['number']}');
+      if (commit(number) != l.them!['commit']) throw const FormatException('another number than it said');
+      l.code = s.code(number);
+      return _met(l);
+    }
+    try {
+      _got(l, jsonDecode(text) as Map<String, dynamic>);
+    } catch (e) {
+      debugPrint('connect: $e'); // Something a newer version says, or nonsense.
+    }
   }
 
   void _close(_Link l) {
@@ -424,52 +531,70 @@ class Connect extends ChangeNotifier {
     notifyListeners();
   }
 
-  Digest _proof(String key, String id, String nonce) =>
-      Hmac(sha256, utf8.encode(key)).convert(utf8.encode('duotone:$id:$nonce'));
+  Digest _proof(String key, String id, String bind) =>
+      Hmac(sha256, utf8.encode(key)).convert(utf8.encode('duotone:$id:$bind'));
+
+  /// All is sealed, and the other end says who it is.
+  void _met(_Link l) {
+    final m = l.them!;
+    final id = m['id'];
+    if (m['v'] != _version || id is! String || id == _id || id.isEmpty || id.length > 64) return _close(l);
+    final key = _keys[id];
+    l.send({'t': 'auth', 'mac': key == null ? null : '${_proof(key, _id, l.sealed!.bind)}'});
+    final old = _linkTo(id);
+    l.peer = _seen[id] ??= PeerDevice(id, '', phone: false);
+    l.peer!
+      ..name = _plain('${m['name']}')
+      ..phone = m['kind'] == 'phone';
+    if (old != null) {
+      // Both opened one at once: both keep the one from the lower id.
+      final atOnce = old.ours != l.ours && DateTime.now().difference(old.opened) < const Duration(seconds: 5);
+      final lower = l.ours ? _id.compareTo(id) < 0 : id.compareTo(_id) < 0;
+      if (atOnce && !lower) return _close(l);
+      if (!old.ready) _close(old);
+    }
+    if (waiting == id && key == null) _ask(l);
+    notifyListeners();
+  }
 
   void _got(_Link l, Map<String, dynamic> m) {
     final p = l.peer;
     switch (m['t']) {
-      case 'hello' when p == null:
-        final (id, nonce) = (m['id'], m['nonce']);
-        if (m['v'] != 1 || id is! String || id == _id || id.isEmpty || id.length > 64 || nonce is! String) return;
-        final key = _keys[id];
-        l.send({'t': 'auth', 'mac': key == null ? null : '${_proof(key, _id, nonce)}'});
-        final old = _linkTo(id);
-        l.peer = _seen[id] ??= PeerDevice(id, '', phone: false);
-        l.peer!
-          ..name = _plain('${m['name']}')
-          ..phone = m['kind'] == 'phone';
-        if (old != null) {
-          // Both opened one at once: both keep the one from the lower id.
-          final atOnce = old.ours != l.ours && DateTime.now().difference(old.opened) < const Duration(seconds: 5);
-          final lower = l.ours ? _id.compareTo(id) < 0 : id.compareTo(_id) < 0;
-          if (atOnce && !lower) return _close(l);
-          if (!old.ready) _close(old);
-        }
-        if (waiting == id && key == null) _ask(l);
-        notifyListeners();
       case 'auth' when p != null && !l.ready:
         final key = _keys[p.id];
-        if (key != null && m['mac'] is String && _same('${_proof(key, p.id, l.nonce)}', m['mac'] as String)) {
+        if (key != null && m['mac'] is String && _same('${_proof(key, p.id, l.sealed!.bind)}', m['mac'] as String)) {
           _ready(l);
         } else if (waiting == p.id) {
           _ask(l); // It has forgotten this phone.
         }
       case 'pair' when p != null && !l.asks:
         l.asks = true;
+        p.code = l.code;
         asking
           ..removeWhere((a) => a.id == p.id)
           ..add(p);
         notifyListeners();
       case 'paired' when p != null && l.asked && m['key'] is String && (m['key'] as String).length >= 32:
         _learn(p.id, m['key'] as String);
+        // Picked here, so it's one of the listener's own, if it says so too.
+        _wantSync(p.id, on: true);
         _ready(l);
       case 'denied' when p != null && l.asked:
         l.asked = false;
         if (waiting == p.id) waiting = null;
         _messages.add(tr('connect-denied', {'name': p.name}));
         notifyListeners();
+      case 'sync' when p != null && l.ready:
+        final news = m['on'] == true && !l.syncs;
+        l.syncs = m['on'] == true;
+        if (news && _sync.contains(p.id)) _have(l);
+      case 'have' when p != null && l.ready && l.syncs && _sync.contains(p.id):
+        for (final part in library?.beyond(m) ?? const <Map<String, dynamic>>[]) {
+          l.send({'t': 'library', ...part});
+        }
+      case 'library' when p != null && l.ready && l.syncs && _sync.contains(p.id):
+        // A third device may not be connected to the one it came from.
+        if (library?.takeIn(m) case final news?) _tellLibrary(news, but: l);
       case 'state' when p != null && l.ready:
         _state(p, m);
       case 'cmd' when p != null && l.ready && m['n'] is int:
@@ -491,7 +616,9 @@ class Connect extends ChangeNotifier {
   void _ask(_Link l) {
     if (l.asked || l.ready) return;
     l.asked = true;
+    l.peer!.code = l.code;
     l.send({'t': 'pair'});
+    notifyListeners();
   }
 
   void _ready(_Link l) {
@@ -499,6 +626,7 @@ class Connect extends ChangeNotifier {
     final p = l.peer!;
     l.ready = true;
     p.ready = true;
+    l.send({'t': 'sync', 'on': _sync.contains(p.id)});
     for (final o in [..._links]) {
       if (o != l && o.peer?.id == p.id) _close(o);
     }
@@ -515,8 +643,9 @@ class Connect extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Lets the first of [asking] in, or not.
-  void answer({required bool yes}) {
+  /// Lets the first of [asking] in, or not. [sync]: it's the same person's, so liked songs
+  /// and playlists are to be the same.
+  void answer({required bool yes, bool sync = false}) {
     if (asking.isEmpty) return;
     final p = asking.removeAt(0);
     final l = _links.where((l) => l.peer == p && l.asks).firstOrNull;
@@ -526,6 +655,7 @@ class Connect extends ChangeNotifier {
         final key = _random(32);
         l.send({'t': 'paired', 'key': key});
         _learn(p.id, key);
+        _wantSync(p.id, on: sync);
         _ready(l);
       } else {
         l.send({'t': 'denied'});
@@ -722,6 +852,7 @@ class Connect extends ChangeNotifier {
     if (_player.guest != null) return _messages.add(tr('connect-leave-jam'));
     if (p.ready) return _control(p);
     waiting = p.id;
+    p.code = '';
     notifyListeners();
     final l = _linkTo(p.id);
     if (l != null) return _ask(l);

@@ -20,6 +20,7 @@ import 'data/translate.dart';
 import 'data/update.dart';
 import 'data/words.dart';
 import 'player/connect.dart';
+import 'player/home_widget.dart';
 import 'player/jam.dart';
 import 'player/player.dart';
 import 'ui/app.dart';
@@ -62,7 +63,8 @@ Future<void> main() async {
   });
   final jam = Jam(player, settings);
   player.onSeek = jam.seeked;
-  final connect = Connect(player, settings, prefs, name: await deviceName());
+  final connect = Connect(player, settings, prefs, name: await deviceName(), library: library);
+  HomeWidget(player);
   final lyrics = LyricsApi(plain: api.lyrics)..uses = settings.lyricsFrom;
   settings.resumeOnOpen ? unawaited(player.play()) : player.warmUp();
   runApp(

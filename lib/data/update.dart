@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 /// This app's version, the same as in pubspec.yaml (a test holds them together).
-const appVersion = '1.1.1';
+const appVersion = '1.2.0';
 
 const _releases = 'https://api.github.com/repos/testrq0173-spec/duotone/releases?per_page=30';
 const _channel = MethodChannel('duotone/update');

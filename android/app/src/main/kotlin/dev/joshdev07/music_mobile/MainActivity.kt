@@ -22,6 +22,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MusicWidget.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duotone/update").setMethodCallHandler { call, result ->
             if (call.method == "install") install(call.arguments as String, result) else result.notImplemented()
         }

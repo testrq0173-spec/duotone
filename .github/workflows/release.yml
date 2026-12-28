@@ -1,0 +1,63 @@
+# Builds the phone app when its version goes up on `android`, and publishes the APK. The
+# apps find it there and update themselves. The PC's is on the `main` branch.
+name: Phone app
+
+on:
+  push:
+    branches: [android]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: phone
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Phones only take an update signed with the key the app they have was.
+      SIGNER: 2c9b0cbc3394b1b64d4a1e7cab7dec9b812d2f4c7d8950486de2aa9937e23f72
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is this version out already?
+        id: v
+        run: |
+          v=$(grep -m1 '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "Duotone-$v.apk"; then
+            echo "Version $v is out: nothing to publish."
+          else
+            echo "new=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.2
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Test
+        run: flutter test $(ls test/*_test.dart | grep -v /live_)
+      - name: Build
+        if: steps.v.outputs.new == 'yes'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          mkdir -p ~/.android
+          echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          flutter build apk --release --target-platform android-arm,android-arm64
+          rm ~/.android/debug.keystore
+          v=${{ steps.v.outputs.v }}
+          cp build/app/outputs/flutter-apk/app-release.apk "Duotone-$v.apk"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "Duotone-$v.apk" | grep -q "$SIGNER" || { echo "::error::signed with another key"; exit 1; }
+      - name: Publish
+        if: steps.v.outputs.new == 'yes'
+        run: bash .github/publish.sh "${{ steps.v.outputs.v }}" "Duotone-${{ steps.v.outputs.v }}.apk"

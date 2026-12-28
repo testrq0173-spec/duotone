@@ -16,13 +16,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'fakes.dart';
 
 /// Two copies of the app on one network (this computer), over real sockets.
-Future<({Player player, Connect connect, Settings settings})> _device(String name, int port) async {
+Future<({Player player, Connect connect, Settings settings, Library library})> _device(String name, int port) async {
   // ignore: invalid_use_of_visible_for_testing_member
   SharedPreferences.resetStatic();
   SharedPreferences.setMockInitialValues({'autoplay': false});
   final prefs = await SharedPreferences.getInstance();
   final m = await makePlayer(prefs);
-  return (player: m.player, connect: Connect(m.player, m.settings, prefs, name: name, findPort: port), settings: m.settings);
+  final library = Library(prefs);
+  return (player: m.player, connect: Connect(m.player, m.settings, prefs, name: name, findPort: port, library: library), settings: m.settings, library: library);
 }
 
 Future<void> _until(bool Function() ok, String what) async {
@@ -66,6 +67,9 @@ void main() {
     await a.connect.pick(there);
     await _until(() => b.connect.asking.isNotEmpty, 'B is asked');
     expect(b.connect.asking.single.name, 'A');
+    // Both show the same code.
+    expect(b.connect.asking.single.code, matches(r'^\d{3} \d{3}$'));
+    await _until(() => there.code == b.connect.asking.firstOrNull?.code, 'the same code');
     b.connect.answer(yes: false);
     await _until(() => a.connect.waiting == null, 'A hears no');
     expect(a.player.away, isFalse);
@@ -110,6 +114,37 @@ void main() {
     expect(a.player.away, isFalse);
     await _until(() => a.player.playing && !a.player.loading, 'A goes on');
     expect(a.player.current?.title, 'Song 7');
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('likes and playlists become the same, only where both want that', () async {
+    const port = 26596;
+    final a = await _device('A', port);
+    final b = await _device('B', port);
+    addTearDown(a.connect.dispose);
+    addTearDown(b.connect.dispose);
+    a.library.toggleLike(_song(1));
+    b.library.newPlaylist('Road', [_song(2), _song(3)]);
+    await _until(() => a.connect.devices.isNotEmpty, 'A sees B');
+    final there = a.connect.devices.single;
+    await a.connect.pick(there);
+    await _until(() => b.connect.asking.isNotEmpty, 'B is asked');
+    b.connect.answer(yes: true); // Control only.
+    await _until(() => there.ready, 'let in');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(b.library.liked, isEmpty);
+    expect(a.library.playlists, isEmpty);
+
+    b.connect.setSync(b.connect.devices.single, on: true);
+    await _until(() => b.library.liked.length == 1 && a.library.playlists.length == 1, 'the same');
+    a.library.addTo(a.library.playlists.single, _song(4));
+    await _until(() => b.library.playlists.single.tracks.length == 3, 'a song added on A');
+    b.library.toggleLike(_song(1));
+    await _until(() => a.library.liked.isEmpty, 'a like taken away on B');
+
+    a.connect.setSync(there, on: false);
+    b.library.toggleLike(_song(5));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(a.library.liked, isEmpty);
   }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('with nothing on here, picking a device shows what plays there', () async {
@@ -190,7 +225,7 @@ void main() {
       await _until(() => b.connect.asking.isNotEmpty, 'asked');
     });
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Allow it on Living room PC'), findsOneWidget);
+    expect(find.textContaining('Allow it on Living room PC, if it shows'), findsOneWidget);
     await tester.runAsync(() async => b.connect.answer(yes: true));
     await tester.runAsync(() => _until(() => s.player.away && s.player.current != null, 'shown here'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -218,7 +253,7 @@ void main() {
     if (Platform.environment['SHOTS'] case final to?) {
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('$to/phone_ask.png'));
     }
-    await tester.tap(find.text('Allow'));
+    await tester.tap(find.text("It's mine"));
     await tester.pump(const Duration(milliseconds: 600));
     await tester.runAsync(() => _until(() => there.ready, 'let in'));
 

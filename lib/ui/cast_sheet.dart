@@ -57,7 +57,7 @@ class _CastState extends State<_Cast> {
         Widget line(IconData icon, String name, bool on, VoidCallback act, {Widget? end, String? about}) => ListTile(
           leading: Icon(icon),
           title: Text(name),
-          subtitle: about == null ? null : Text(about, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: about == null ? null : Text(about, maxLines: 2, overflow: TextOverflow.ellipsis),
           trailing: end ?? (on ? Icon(Lucide.check, color: Theme.of(context).colorScheme.primary) : null),
           onTap: act,
         );
@@ -88,7 +88,11 @@ class _CastState extends State<_Cast> {
                       d.name,
                       d == connect.target,
                       () => unawaited(connect.pick(d)),
-                      about: connect.waiting == d.id ? tr('connect-allow-there', {'name': d.name}) : _playing(d),
+                      about: connect.waiting != d.id
+                          ? _playing(d)
+                          : d.code.isEmpty
+                          ? tr('connect-allow-there', {'name': d.name})
+                          : tr('connect-code', {'name': d.name, 'code': d.code}),
                       end: connect.waiting == d.id
                           ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                           : null,

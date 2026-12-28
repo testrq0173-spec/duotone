@@ -1,0 +1,5 @@
+- Liked songs and playlists stay the same on your phone and PC, on the same Wi-Fi
+- Playlists and likes on the PC without signing in
+- What the phone and PC say to each other is encrypted; pair them once more, and check that both show the same number
+- A home screen widget on Android: play, pause and skip without opening the app
+- Update both: 1.2 doesn't find older versions

@@ -221,20 +221,42 @@ class _ShellState extends State<Shell> {
     final c = Services.of(context).connect;
     if (_asking || c.asking.isEmpty || !mounted) return;
     _asking = true;
-    final name = c.asking.first.name;
-    final yes = await showDialog<bool>(
+    final it = c.asking.first;
+    // Whose it is decides whether liked songs and playlists are kept the same.
+    final mine = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(tr('connect-ask-title', {'name': name})),
-        content: Text(tr('connect-ask-body')),
+        title: Text(tr('connect-ask-title', {'name': it.name})),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr('connect-ask-body')),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                // Another one when it had to connect again.
+                child: ListenableBuilder(
+                  listenable: c,
+                  builder: (_, _) =>
+                      Center(child: Text(it.code, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700))),
+                ),
+              ),
+              Text(tr('connect-ask-code')),
+              const SizedBox(height: 10),
+              Text(tr('connect-ask-mine')),
+            ],
+          ),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('connect-deny'))),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tr('connect-allow'))),
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('connect-deny'))),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('connect-guest'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tr('connect-mine'))),
         ],
       ),
     );
     _asking = false;
-    c.answer(yes: yes ?? false);
+    c.answer(yes: mine != null, sync: mine ?? false);
     if (c.asking.isNotEmpty) unawaited(_letIn());
   }
 

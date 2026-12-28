@@ -369,6 +369,8 @@ final _videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
 /// A song from someone else in the room, who could send anything: only with a YouTube id,
 /// and a picture only from YouTube's own hosts. Null for others.
+bool isVideoId(String id) => _videoId.hasMatch(id);
+
 Track? peerTrack(Map<String, dynamic> j) {
   final id = j['id'];
   if (id is! String || !_videoId.hasMatch(id)) return null;

@@ -136,25 +136,6 @@ class CollectionInfo {
   final String? artUrl;
 }
 
-/// A playlist made in this app, kept on this phone.
-class OwnPlaylist {
-  OwnPlaylist({required this.id, required this.name, required this.tracks});
-  final String id;
-  String name;
-  final List<Track> tracks;
-
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'name': name,
-    'tracks': [for (final t in tracks) t.toJson()],
-  };
-  factory OwnPlaylist.fromJson(Map<String, dynamic> j) => OwnPlaylist(
-    id: j['id'] as String,
-    name: j['name'] as String,
-    tracks: [for (final t in j['tracks'] as List) Track.fromJson(t as Map<String, dynamic>)],
-  );
-}
-
 /// A titled row on the home page: songs, or albums and playlists.
 class Shelf {
   const Shelf({required this.title, this.tracks = const [], this.collections = const [], this.more, this.strap});

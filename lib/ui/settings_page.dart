@@ -199,7 +199,7 @@ class _CategoryPage extends StatelessWidget {
       title: category.title,
       inside: true,
       child: ListenableBuilder(
-        listenable: Listenable.merge([s.settings, s.scrobbler, s.spotify, s.downloads]),
+        listenable: Listenable.merge([s.settings, s.scrobbler, s.spotify, s.downloads, s.connect]),
         builder: (context, _) => ListView(
           padding: const EdgeInsets.fromLTRB(14, 0, 14, 28),
           children: [for (final g in category.groups(context)) SettingCard(g)],
@@ -584,6 +584,7 @@ List<SettingGroup> _playback(BuildContext context) {
 
 List<SettingGroup> _sound(BuildContext context) {
   final s = _s(context);
+  final connect = Services.of(context).connect;
   return [
     SettingGroup([
       SettingRow(
@@ -600,6 +601,13 @@ List<SettingGroup> _sound(BuildContext context) {
         ),
       ),
       _toggle('connect-setting', s.connect, (v) => s.connect = v),
+      for (final d in connect.devices.where((d) => d.ready))
+        SettingRow(
+          tr('connect-sync', {'name': d.name}),
+          about: tr('connect-sync-desc'),
+          control: GlassSwitch(connect.syncs(d), (v) => connect.setSync(d, on: v)),
+          onTap: () => connect.setSync(d, on: !connect.syncs(d)),
+        ),
       SettingRow(
         tr('own-less-data'),
         control: GlassSwitch(s.saveData, (v) => s.saveData = v),
