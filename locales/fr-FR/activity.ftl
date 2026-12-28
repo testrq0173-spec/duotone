@@ -16,10 +16,7 @@ status-not-added-duplicates =
     }
 status-playlist-deleted = Playlist supprimée
 status-added-liked = Ajouté aux titres aimés
-status-sign-in-like = Connectez-vous pour aimer des titres
 status-sign-in-rate = Connectez-vous pour évaluer des titres
-status-sign-in-edit = Connectez-vous pour modifier vos playlists
-status-sign-in-create = Connectez-vous pour créer des playlists
 status-sign-in-save = Connectez-vous pour enregistrer dans la bibliothèque
 status-sign-in-subscribe = Connectez-vous pour vous abonner
 status-sign-in-upload = Connectez-vous pour importer de la musique

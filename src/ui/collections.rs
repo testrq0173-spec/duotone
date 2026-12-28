@@ -10,7 +10,7 @@ use crate::ytm::Duplicates;
 use super::lists::{Arrival, Done, LIBRARY_SONGS, LIKED_MUSIC, Opened, Start, Taken};
 use super::pages::thousands;
 use super::queue::{Entry, QueueFill, QueueList, Row};
-use super::{App, Dialog};
+use super::{App, Dialog, own_lists};
 
 impl App {
     /// What the queue was started from, while the song playing is one of it: what kind
@@ -72,6 +72,9 @@ impl App {
     /// YouTube Music goes on listing it without them. With [`Duplicates::Ask`], YouTube
     /// Music adds none if it has some already, and the listener is asked (issue #339).
     pub(super) fn add_to_playlist(&mut self, playlist_id: String, tracks: &[Track], duplicates: Duplicates) {
+        if own_lists::is_own(&playlist_id) {
+            return self.own_add(&playlist_id, tracks);
+        }
         self.lists.added(&playlist_id, tracks);
         self.sync_card_count(&playlist_id);
         // Kept downloaded: they're downloaded at once, as liked songs are. Turned on and not
@@ -148,7 +151,7 @@ impl App {
         pinned_first(&self.pinned, cards, 0..cards.len())
             .into_iter()
             .map(|i| &cards[i])
-            .filter(|c| matches!(&c.target, Target::Playlist(id) if id.starts_with("PL")))
+            .filter(|c| matches!(&c.target, Target::Playlist(id) if id.starts_with("PL") || own_lists::takes_songs(id)))
             .filter(|c| query.trim().is_empty() || super::find::has_words(&c.title, query))
             .cloned()
             .collect()
@@ -167,7 +170,10 @@ impl App {
         }
     }
 
-    pub(super) fn start_load(&self, s: Start) {
+    pub(super) fn start_load(&mut self, s: Start) {
+        if let Some(c) = self.own_collection(&s.id) {
+            return self.collection_in(s.load, c, false);
+        }
         self.backend.request(match s.album {
             true => Req::Album { id: s.id, load: s.load },
             false => Req::Playlist { id: s.id, load: s.load, stream: s.stream },
@@ -196,6 +202,7 @@ impl App {
     pub(super) fn set_liked(&mut self, tracks: &[Track], like: bool) {
         log::debug!("like={like}: {} songs, e.g. {:?}", tracks.len(), tracks.iter().take(3).map(|t| &t.id).collect::<Vec<_>>());
         if like {
+            self.shared.like(tracks);
             self.download_kept(LIKED_MUSIC, tracks);
         }
         for t in tracks {
@@ -251,7 +258,7 @@ impl App {
 
     /// Signed in, and not in someone else's jam: your own playlists can be changed.
     pub(super) fn editing(&self) -> bool {
-        self.logged_in && !self.jam.guest()
+        (self.logged_in || !self.shared.lists().is_empty()) && !self.jam.guest()
     }
 
     /// The album or playlist on screen.
@@ -278,6 +285,7 @@ impl App {
         {
             self.liked = o.c.tracks.iter().map(|t| t.id.clone()).collect();
             log::debug!("hearts: {} liked (from Liked Music's first page or whole copy)", self.liked.len());
+            self.own_hearts();
         }
         if let Arrival::Done(done) = arrival {
             self.load_done(&id, done);

@@ -1,6 +1,6 @@
 [package]
 name = "duotone"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Duotone, a music player for Windows"
@@ -91,6 +91,7 @@ plist = "1.10.4"
 realfft = "3.5"
 crc32fast = "1.5.2"
 uuid = { version = "1.27", features = ["v4"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [target.'cfg(windows)'.dependencies]
 # Windows Credential Manager, for the Google and Spotify sign-ins.

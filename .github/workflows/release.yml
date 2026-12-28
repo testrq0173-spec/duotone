@@ -1,0 +1,56 @@
+# Builds the PC app when its version goes up on `main`, and publishes the installer. The
+# apps find it there and update themselves. The phone's is on the `android` branch.
+name: PC app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pc
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is this version out already?
+        id: v
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          grep -q "AppVersion \"$v\"" installer/duotone.iss || { echo "::error::installer/duotone.iss has another version than Cargo.toml"; exit 1; }
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "Duotone-setup-$v.exe"; then
+            echo "Version $v is out: nothing to publish."
+          else
+            echo "new=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        if: steps.v.outputs.new == 'yes'
+        run: cargo build --release --locked
+      - name: Installer
+        if: steps.v.outputs.new == 'yes'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Q installer\duotone.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publish
+        if: steps.v.outputs.new == 'yes'
+        run: bash .github/publish.sh "${{ steps.v.outputs.v }}" "installer/Output/Duotone-setup-${{ steps.v.outputs.v }}.exe"

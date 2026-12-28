@@ -156,6 +156,11 @@ impl Lists {
         self.opened.iter_mut().find(|o| o.c.id == id).map(|o| &mut o.c)
     }
 
+    /// Every album and playlist kept.
+    pub fn ids(&self) -> Vec<String> {
+        self.opened.iter().map(|o| o.c.id.clone()).collect()
+    }
+
     /// A load of it is under way.
     pub fn loading(&self, id: &str) -> bool {
         self.running.contains_key(id)

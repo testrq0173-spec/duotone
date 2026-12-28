@@ -718,10 +718,10 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     let list_h = (ui.available_height() - bottom_h).max(0.0);
     let bars = if t > 0.0 { egui::scroll_area::ScrollBarVisibility::AlwaysHidden } else { egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded };
     ui.allocate_ui(vec2(ui.available_width(), list_h), |ui| {
-        if !app.logged_in {
+        if !app.logged_in && app.shared.lists().is_empty() {
             // The Library page asks itself (all but Downloads, which needs no account): two
             // prompts side by side would be one too many.
-            if matches!(&p, Page::Library(tab) if *tab != LibTab::Downloads) {
+            if matches!(&p, Page::Library(tab) if tab.needs_account()) {
                 return;
             }
             // In a low window it scrolls, as the playlists do, rather than run under Settings: no
@@ -802,7 +802,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let takes = matches!(&c.target, Target::Playlist(id) if id.starts_with("PL") || id == "LM");
+                let takes = matches!(&c.target, Target::Playlist(id) if id.starts_with("PL") || id == "LM" || super::own_lists::takes_songs(id));
                 let over = if takes { row_drag::target(ui, &mut app.row_drag, rect) } else { None };
                 if let (Some(row_drag::Over::Dropped(t)), Target::Playlist(id)) = (&over, &c.target) {
                     dropped = Some((id.clone(), t.clone()));

@@ -16,10 +16,7 @@ status-not-added-duplicates =
     }
 status-playlist-deleted = Afspeellijst verwijderd
 status-added-liked = Toegevoegd aan gelikete nummers
-status-sign-in-like = Log in om nummers te liken
 status-sign-in-rate = Log in om nummers te beoordelen
-status-sign-in-edit = Log in om afspeellijsten te bewerken
-status-sign-in-create = Log in om afspeellijsten te maken
 status-sign-in-save = Log in om in de bibliotheek op te slaan
 status-sign-in-subscribe = Log in om te abonneren
 status-sign-in-upload = Log in om muziek te uploaden

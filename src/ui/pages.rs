@@ -10,7 +10,7 @@ use super::arrive;
 use super::widgets::{self, RowOpts, card, chip, h_scroll, named, paint_cover, pill, shelf_arrows, shelf_header, track_row};
 use super::find::{ListFind, Sort};
 use super::row_drag::{self, RowDrag};
-use super::{Action, App, LibTab, Page, Selection};
+use super::{Action, App, LibTab, Page, Selection, own_lists};
 use crate::backend::{ArtistReleaseLoad, PlaylistSort, SearchResults, SearchSection, compact};
 use crate::model::{Card, Link, ShelfKind, Target, Track};
 use crate::theme::{self, icon};
@@ -495,7 +495,7 @@ fn select_pill(ui: &mut Ui, sel: &mut Selection, page: &Page) {
 fn selectable<'a>(app: &'a App, page: &Page) -> Option<(&'a [Track], bool)> {
     match page {
         Page::Album(id) | Page::Playlist(id) => {
-            app.opened(id).map(|o| &o.c).map(|c| (c.tracks.as_slice(), app.logged_in && c.owned && !c.is_album))
+            app.opened(id).map(|o| &o.c).map(|c| (c.tracks.as_slice(), app.may_edit(&c.id, c.owned) && !c.is_album))
         }
         Page::Library(LibTab::Songs) => app.opened(super::LIKED_MUSIC).map(|o| (o.c.tracks.as_slice(), false)),
         Page::Library(LibTab::Saved) => app.opened(super::LIBRARY_SONGS).map(|o| (o.c.tracks.as_slice(), false)),
@@ -1225,7 +1225,8 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let downloaded = all_downloaded(app, id);
     let run = app.download_runs.iter().find(|r| r.key == id).map(|r| (r.done, r.total, r.cancelled));
     // A playlist can be kept downloaded, signed in; an album doesn't change, so its Download is enough.
-    let kept = app.lists.get(id).filter(|o| app.logged_in && !o.c.is_album).map(|_| app.wants_downloaded(id));
+    let may_edit = app.lists.get(id).is_some_and(|o| app.may_edit(id, o.c.owned));
+    let kept = app.lists.get(id).filter(|o| app.logged_in && !o.c.is_album && !own_lists::is_own(id)).map(|_| app.wants_downloaded(id));
     let Some(o) = app.lists.get(id) else { return };
     // Sorted once all of it is here: until then it plays as it arrives.
     app.find.hold(&app.page, !o.complete);
@@ -1258,7 +1259,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     }
     ui.add_space(18.0);
     // Your own playlist's cover opens Edit playlist, where its picture changes too.
-    let editable = app.logged_in && !is_album && c.owned && !matches!(id, "LM" | "SE");
+    let editable = may_edit && !is_album && !matches!(id, "LM" | "SE");
     ui.horizontal_top(|ui| {
         let (img, img_resp) = ui.allocate_exact_size(Vec2::splat(232.0), if editable { Sense::click() } else { Sense::hover() });
         let img = if look.app.header_art_hover != 1.0 { Rect::from_center_size(img.center(), img.size() * (1.0 + (look.app.header_art_hover - 1.0) * theme::anim_bool(ui.ctx(), "header-art-h", img_resp.hovered(), 0.2))) } else { img };
@@ -1343,7 +1344,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     // Liked Music and Episodes for later are the account's own lists: they can't be
                     // saved, removed, edited or deleted.
                     let auto = matches!(id, "LM" | "SE");
-                    if app.logged_in && !auto {
+                    if app.logged_in && !auto && !own_lists::is_own(id) {
                         let saved = app.library.as_ref().is_some_and(|l| {
                             let cards = if is_album { &l.albums } else { &l.playlists };
                             cards.iter().any(|card| card.target == target)
@@ -1370,7 +1371,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         acts.push(Action::DownloadMany(Some(target.clone()), c.title.clone(), o.complete.then(|| tracks.clone())));
                     }
                     // Only your own playlists can be edited or deleted (mixes and others' playlists can't).
-                    let own = app.logged_in && !auto && !is_album && c.owned;
+                    let own = may_edit && !auto && !is_album;
                     let more = widgets::more_pill(ui, crate::tr!("ui-more-options"));
                     widgets::menu_popup(&more).show(|ui| {
                         widgets::menu_body(ui, 190.0);
@@ -1397,7 +1398,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         }
                         if own {
                             if widgets::menu_action(ui, Some(icon::SETTINGS), crate::tr!("ui-edit")) { acts.push(Action::EditPlaylist); }
-                            if widgets::menu_action(ui, Some(icon::USERS), crate::tr!("ui-collaborate")) { acts.push(Action::Collaborate); }
+                            if !own_lists::is_own(id) && widgets::menu_action(ui, Some(icon::USERS), crate::tr!("ui-collaborate")) { acts.push(Action::Collaborate); }
                             if widgets::menu_action(ui, Some(icon::TRASH_2), crate::tr!("ui-delete")) { acts.push(Action::DeletePlaylist); }
                         }
                     });
@@ -1414,7 +1415,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     });
     ui.add_space(26.0);
     let number = |i: usize, t: &Track| is_album.then(|| t.track_nr.map_or(i + 1, |n| n as usize));
-    let own = app.logged_in && c.owned && !is_album;
+    let own = may_edit && !is_album;
     // Only with all of it here and no load that would bring the old order back.
     // And in the custom order, not one of YouTube Music's sorts.
     let movable = own && o.complete && !app.lists.loading(id) && !matches!(id, "LM" | "SE") && c.sorts.iter().all(|s| !s.on || s.manual);
@@ -1723,7 +1724,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     });
     ui.add_space(12.0);
     // Downloads are on this computer; the rest is the account's.
-    if !app.logged_in && tab != LibTab::Downloads {
+    if !app.logged_in && tab.needs_account() {
         ui.add_space(10.0);
         widgets::note(ui, crate::tr!("nav-library-sign-in"), egui::TextStyle::Body.resolve(ui.style()), theme::text_dim());
         ui.add_space(12.0);
@@ -1893,6 +1894,10 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                 }
             });
             ui.add_space(14.0);
+            if tab == LibTab::Playlists && !app.logged_in {
+                widgets::note(ui, crate::tr!("own-lists-desc"), egui::TextStyle::Body.resolve(ui.style()), theme::text_dim());
+                ui.add_space(14.0);
+            }
             let pinned = (tab == LibTab::Playlists).then_some(app.pinned.as_slice());
             let order = super::collections::pinned_first(pinned.unwrap_or_default(), cards, app.find.cards(page, cards));
             grid(ui, cards, &order, pinned, &mut app.actions);
@@ -2837,6 +2842,7 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
         setting_row(ui, label, Some(tr!("connect-setting-desc")), |ui| {
             toggle(ui, &mut app.connect.on, label);
         });
+        super::connect::sync_rows(app, ui);
         divider(ui);
         let label = tr!("settings-local-network");
         setting_row(ui, label, Some(tr!("settings-local-network-desc")), |ui| {

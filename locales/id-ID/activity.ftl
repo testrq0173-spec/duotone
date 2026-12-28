@@ -14,10 +14,7 @@ status-not-added-duplicates = { $count ->
 }
 status-playlist-deleted = Playlist dihapus
 status-added-liked = Ditambahkan ke Musik yang Disukai
-status-sign-in-like = Masuk untuk menyukai lagu
 status-sign-in-rate = Masuk untuk menilai lagu
-status-sign-in-edit = Masuk untuk mengedit playlist
-status-sign-in-create = Masuk untuk membuat playlist
 status-sign-in-save = Masuk untuk menyimpan ke koleksi
 status-sign-in-subscribe = Masuk untuk subscribe
 status-sign-in-upload = Masuk untuk mengunggah musik

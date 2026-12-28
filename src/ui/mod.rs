@@ -27,6 +27,7 @@ mod mini;
 mod notes;
 mod presence;
 mod nowplaying;
+mod own_lists;
 mod offline_playlists;
 mod pace;
 mod pages;
@@ -181,7 +182,7 @@ fn start_choice(saved: &str) -> Page {
 fn start_page(choice: &Page, logged_in: bool, podcasts: bool) -> Page {
     match choice {
         Page::Library(LibTab::Podcasts) if !podcasts => Page::Home,
-        Page::Library(t) if !logged_in && *t != LibTab::Downloads => Page::Home,
+        Page::Library(t) if !logged_in && t.needs_account() => Page::Home,
         p => p.clone(),
     }
 }
@@ -354,7 +355,8 @@ enum NewCover {
 enum Dialog {
     /// `query` narrows the list down to the playlists whose names have its words.
     PickPlaylist { tracks: Vec<Track>, query: String, ticks: dialogs::Ticks },
-    NewPlaylist { title: String, tracks: Vec<Track> },
+    /// `own`: kept in Duotone rather than in the account.
+    NewPlaylist { title: String, tracks: Vec<Track>, own: bool },
     /// `thumbs`: its cover now; `cover`: what Save does to it.
     EditPlaylist { id: String, title: String, description: String, privacy: Option<String>, thumbs: Vec<crate::model::Thumb>, cover: Option<NewCover> },
     ConfirmDelete { id: String, title: String },
@@ -933,6 +935,9 @@ pub struct App {
     jam: jam::Session,
     /// Duotone on other devices of this network (`connect.rs`).
     connect: connect::Session,
+    /// Duotone's own liked songs and playlists, and the likes among them the hearts show.
+    shared: crate::shared::Shared,
+    own_liked: std::collections::HashSet<String>,
     signing_in: Arc<AtomicBool>,
     cookie_import_open: bool,
     cookie_input: String,
@@ -1116,6 +1121,7 @@ impl App {
             crate::transfer::Transfer::new(backend.data_dir(), Arc::new(move || b.wake()))
         };
         let hotkeys = hotkeys::State::new(backend.data_dir());
+        let shared = crate::shared::Shared::load(backend.data_dir());
         let mut app = Self {
             backend,
             audio,
@@ -1449,6 +1455,8 @@ impl App {
             recognize: crate::recognize::Recognizer::new(),
             recognizing: Default::default(),
             jam: Default::default(),
+            shared,
+            own_liked: Default::default(),
             connect: connect::Session::new(get("connect").is_none_or(|v| v == "1")),
             toast: None,
             toast_after_unlike: None,
@@ -1545,6 +1553,7 @@ impl App {
             app.account_avatar = c.avatar;
             app.sidebar_cache = Some(c.playlists).filter(|p| !p.is_empty());
         }
+        app.show_own();
         // Last launch's Home, so it shows at once; the request above replaces it.
         if let Some(c) = std::fs::read(app.backend.data_dir().join(HOME_CACHE))
             .ok()
@@ -1640,7 +1649,7 @@ impl App {
     /// it is until the new data arrives. Unlike a visit, it also reloads a list kept from
     /// the last few minutes and the search already shown.
     fn refresh(&mut self) {
-        let liked_out = matches!(self.page, Page::Library(LibTab::Songs | LibTab::Saved)) && !self.logged_in;
+        let liked_out = self.page == Page::Library(LibTab::Saved) && !self.logged_in;
         if let Some(id) = self.page_list().filter(|_| !liked_out).map(str::to_owned)
             && let Some(s) = self.lists.load(&id, matches!(self.page, Page::Album(_)), false)
         {
@@ -1710,9 +1719,7 @@ impl App {
             Page::Library(LibTab::History) if self.logged_in => Some(Req::History),
             Page::Library(LibTab::Uploads) if self.logged_in => Some(Req::Uploads),
             Page::Library(LibTab::Songs) => {
-                if self.logged_in {
-                    self.visit_list(LIKED_MUSIC, false);
-                }
+                self.visit_list(LIKED_MUSIC, false);
                 None
             }
             Page::Library(LibTab::Saved) => {
@@ -1994,6 +2001,7 @@ impl eframe::App for App {
         self.sync_look();
         self.pump(ctx, now);
         connect::tick(self, ctx);
+        self.own_tick();
         connect::dev_hooks(self, ctx, now);
         self.sync_sleep();
         self.sync_staged();
@@ -2755,6 +2763,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.settle_now();
+        self.shared.flush();
         if let (Some(bg), Some(gl)) = (&self.bg, gl) {
             bg.destroy(gl);
             crate::shader::destroy_glass(gl);
@@ -3297,7 +3306,9 @@ mod start_page_tests {
         assert_eq!(start_choice("nowhere"), Page::Home);
         let lib = |t| Page::Library(t);
         assert_eq!(start_page(&lib(LibTab::Playlists), true, false), lib(LibTab::Playlists));
-        assert_eq!(start_page(&lib(LibTab::Playlists), false, false), Page::Home);
+        // Signed out, the playlists and likes kept in Duotone are there, and nothing of an account's.
+        assert_eq!(start_page(&lib(LibTab::Playlists), false, false), lib(LibTab::Playlists));
+        assert_eq!(start_page(&lib(LibTab::Albums), false, false), Page::Home);
         assert_eq!(start_page(&lib(LibTab::Downloads), false, false), lib(LibTab::Downloads));
         assert_eq!(start_page(&Page::Explore, false, false), Page::Explore);
         assert_eq!(start_page(&lib(LibTab::Podcasts), true, false), Page::Home);

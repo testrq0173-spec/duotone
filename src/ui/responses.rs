@@ -364,6 +364,7 @@ impl App {
                     _ => None,
                 }));
                 self.library = Some(l);
+                self.mix_in_own_cards();
                 for id in edited {
                     self.sync_card_count(&id);
                 }
@@ -1141,6 +1142,8 @@ impl App {
         self.lists.clear();
         self.lists.edits = Default::default();
         self.liked.clear();
+        self.own_liked.clear();
+        self.show_own();
         // The playlists kept downloaded are the last account's (or channel's), maybe its
         // private ones: they aren't loaded for this one. What's downloaded stays.
         self.kept_downloaded.clear();

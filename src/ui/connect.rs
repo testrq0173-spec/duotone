@@ -40,9 +40,11 @@ pub struct Session {
     /// Last request done for each device.
     done: HashMap<String, u64>,
     /// Devices asking to be let in.
-    asking: Vec<(String, String)>,
+    asking: Vec<(String, String, String)>,
     /// Picked here, and not let in there yet.
     waiting: Option<String>,
+    /// The code the one asked shows too.
+    code: String,
     lost: Option<(String, Instant)>,
     told: Option<(Play, u64, Instant)>,
 }
@@ -61,6 +63,7 @@ impl Session {
             done: HashMap::new(),
             asking: Vec::new(),
             waiting: None,
+            code: String::new(),
             lost: None,
             told: None,
         }
@@ -78,6 +81,19 @@ impl Session {
     pub fn ask(&self, cmd: Cmd) {
         if let Some(to) = &self.to {
             to.send(cmd);
+        }
+    }
+
+    /// What of the library changed, to those who keep theirs the same.
+    pub fn tell_library(&self, to: crate::connect::Whom, library: crate::shared::Library) {
+        if let Some(n) = self.net.as_ref().filter(|_| !library.is_empty()) {
+            n.library(to, library);
+        }
+    }
+
+    pub fn tell_have(&self, to: &str, have: crate::shared::Have) {
+        if let Some(n) = &self.net {
+            n.have(Some(to), have);
         }
     }
 
@@ -167,17 +183,27 @@ fn on_event(app: &mut App, e: Event) {
     let s = &mut app.connect;
     match e {
         Event::Devices(d) => s.devices = d,
-        Event::Ask { id, name, .. } => {
+        Event::Ask { id, name, code } => {
             // Dev hook, for a test with no one to click.
             if cfg!(debug_assertions) && dev_var("YTM_CONNECT_ALLOW").is_some() {
                 if let Some(n) = &s.net {
-                    n.answer(&id, true);
+                    n.answer(&id, true, true);
                 }
                 return;
             }
             s.asking.retain(|a| a.0 != id);
-            s.asking.push((id, name));
+            s.asking.push((id, name, code));
         }
+        Event::Asking { id, code } => {
+            if s.waiting.as_ref() == Some(&id) {
+                let name = s.name_of(&id);
+                app.toast(crate::tr!("connect-code", name = name.as_str(), code = code.as_str()));
+                app.connect.code = code;
+            }
+        }
+        Event::Syncs(id) => app.own_syncs(&id),
+        Event::Have(id, have) => app.own_lacking(id, &have),
+        Event::Library(id, library) => app.own_arrived(id, library),
         Event::Ready(id) => {
             let back = s.lost.take_if(|l| l.0 == id).is_some_and(|l| l.1.elapsed() < COMES_BACK);
             if s.waiting.take_if(|w| *w == id).is_some() {
@@ -356,6 +382,7 @@ pub fn pick(app: &mut App, id: &str) {
         return control(app, id);
     }
     app.connect.waiting = Some(d.id);
+    app.connect.code.clear();
     if let Some(n) = &app.connect.net {
         n.pair(id);
     }
@@ -544,7 +571,10 @@ pub fn rows(app: &mut App, ui: &mut Ui) -> bool {
     for d in &devices {
         let song = app.connect.plays.get(&d.id).and_then(|(p, _)| p.queue.as_ref()?.get(p.index)).map(|t| t.title.clone());
         let waiting = app.connect.waiting.as_deref() == Some(d.id.as_str());
-        let note = if waiting { Some(crate::tr!("connect-allow-there", name = d.name.as_str()).to_owned()) } else { song };
+        let note = if waiting { Some(match app.connect.code.as_str() {
+            "" => crate::tr!("connect-allow-there", name = d.name.as_str()),
+            code => crate::tr!("connect-code", name = d.name.as_str(), code = code),
+        }) } else { song };
         if row(ui, d, note.as_deref(), app.connect.is_to(&d.id)).clicked() {
             picked = Some(d.id.clone());
         }
@@ -583,6 +613,22 @@ fn row(ui: &mut Ui, d: &Device, note: Option<&str>, selected: bool) -> egui::Res
     resp
 }
 
+/// Settings: which of the devices connected keep their liked songs and playlists the same.
+pub fn sync_rows(app: &mut App, ui: &mut Ui) {
+    for d in app.connect.devices.clone().into_iter().filter(|d| d.ready && app.connect.on) {
+        super::pages::divider(ui);
+        let mut on = d.sync;
+        let label = crate::tr!("connect-sync", name = d.name.as_str());
+        super::pages::setting_row(ui, &label, Some(crate::tr!("connect-sync-desc")), |ui| {
+            if super::pages::toggle(ui, &mut on, &label).changed()
+                && let Some(n) = &app.connect.net
+            {
+                n.sync(&d.id, on);
+            }
+        });
+    }
+}
+
 /// A small phone or screen: the icon font the app carries has no phone.
 fn mark(ui: &Ui, c: egui::Pos2, kind: Kind, color: egui::Color32) {
     let line = egui::Stroke::new(1.4, color);
@@ -601,29 +647,37 @@ fn mark(ui: &Ui, c: egui::Pos2, kind: Kind, color: egui::Color32) {
 
 /// "Let this phone in?" True while it's shown.
 pub fn ask_dialog(app: &mut App, ctx: &egui::Context) -> bool {
-    let Some((id, name)) = app.connect.asking.first().cloned() else { return false };
+    let Some((id, name, code)) = app.connect.asking.first().cloned() else { return false };
     let modal_id = egui::Id::unique("connect-ask");
     widgets::modal_extras(ctx, modal_id);
     let modal = egui::Modal::new(modal_id).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
-        ui.set_width(400.0_f32.min(ctx.content_rect().width() - 48.0));
+        ui.set_width(460.0_f32.min(ctx.content_rect().width() - 48.0));
         egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 24, bottom: 22 }).show(ui, |ui| {
             ui.add(egui::Label::new(egui::RichText::new(crate::tr!("connect-ask-title", name = name.as_str())).font(theme::bold(20.0)).color(theme::text())).wrap());
             ui.add_space(10.0);
             ui.add(egui::Label::new(egui::RichText::new(crate::tr!("connect-ask-body")).font(theme::regular(14.0)).color(theme::text_dim())).wrap());
+            ui.add_space(16.0);
+            ui.vertical_centered(|ui| ui.label(egui::RichText::new(&code).font(theme::bold(30.0)).color(theme::text())));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(egui::RichText::new(crate::tr!("connect-ask-code")).font(theme::regular(13.0)).color(theme::text_dim())).wrap());
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(egui::RichText::new(crate::tr!("connect-ask-mine")).font(theme::regular(13.0)).color(theme::text_dim())).wrap());
             ui.add_space(22.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let yes = widgets::pill(ui, crate::tr!("connect-allow"), None, true).clicked();
+            // Whose it is decides whether the libraries are kept the same.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true), |ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                let mine = widgets::pill(ui, crate::tr!("connect-mine"), None, true).clicked();
+                let guest = widgets::pill(ui, crate::tr!("connect-guest"), None, false).clicked();
                 let no = widgets::pill(ui, crate::tr!("connect-deny"), None, false).clicked();
-                yes.then_some(true).or(no.then_some(false))
+                mine.then_some((true, true)).or(guest.then_some((true, false))).or(no.then_some((false, false)))
             }).inner
         }).inner
     });
-    let answer = modal.inner.or(ctx.input(|i| i.key_pressed(egui::Key::Escape)).then_some(false));
-    if let Some(yes) = answer {
+    let answer = modal.inner.or(ctx.input(|i| i.key_pressed(egui::Key::Escape)).then_some((false, false)));
+    if let Some((yes, sync)) = answer {
         app.connect.asking.remove(0);
         if let Some(n) = &app.connect.net {
-            n.answer(&id, yes);
+            n.answer(&id, yes, sync);
         }
     }
     true

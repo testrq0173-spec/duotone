@@ -465,6 +465,7 @@ pub struct ArtistPage {
     pub similar: Vec<Card>,
 }
 
+#[derive(Default)]
 pub struct Library {
     pub playlists: Vec<Card>,
     pub albums: Vec<Card>,

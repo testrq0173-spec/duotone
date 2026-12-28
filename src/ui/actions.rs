@@ -10,7 +10,7 @@ use crate::model::{Target, Track};
 use super::lists::{self, LIBRARY_SONGS, LIKED_MUSIC};
 use super::queue::{QueueFill, QueueList};
 use super::undo::Undo;
-use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, jam, palette, transfer};
+use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, jam, own_lists, palette, transfer};
 
 impl App {
     pub(super) fn heard_like_action(&self, like: bool) -> Option<Action> {
@@ -18,10 +18,6 @@ impl App {
     }
 
     fn request_unlike(&mut self, unlike: Unlike) {
-        if !self.logged_in {
-            self.toast(crate::tr!("status-sign-in-like"));
-            return;
-        }
         match unlike {
             Unlike::Track(track) => {
                 if let Some(id) = track.stands_for.clone() {
@@ -47,10 +43,6 @@ impl App {
     }
 
     fn set_many_likes(&mut self, tracks: Vec<Track>, like: bool) {
-        if !self.logged_in {
-            self.toast(crate::tr!("status-sign-in-like"));
-            return;
-        }
         // Liking songs whose unlike waits: those stay liked, so it doesn't go.
         if like && tracks.iter().any(|t| self.unliking_soon(&t.id)) {
             self.undo();
@@ -64,10 +56,10 @@ impl App {
             return self.unlike_soon(tracks, send);
         }
         self.set_liked(&tracks, true);
-        if tracks.len() > 10 {
+        if tracks.len() > 10 && self.logged_in {
             self.toast(crate::tr!("status-liking", count = tracks.len()));
         }
-        self.backend.request(send);
+        self.send(send);
     }
 
     pub(super) fn apply(&mut self, a: Action) {
@@ -122,6 +114,10 @@ impl App {
                     Target::Playlist(id) => self.load_list(&id, false, false),
                     target => self.backend.request(Req::PlayCollection { target }),
                 }
+            }
+            Action::QueueCollection(Target::Playlist(id), next) if own_lists::is_own(&id) => {
+                let tracks = self.own_collection(&id).map(|c| c.tracks).unwrap_or_default();
+                self.queue_tracks(tracks, next);
             }
             // All of it here already: at once. Otherwise its songs are fetched in full first.
             Action::QueueCollection(Target::Album(id) | Target::Playlist(id), next) if self.opened(&id).is_some_and(|o| o.complete) => {
@@ -278,17 +274,13 @@ impl App {
             }
             Action::Like(t, false) => self.request_unlike(Unlike::Track(t)),
             Action::Like(t, true) => {
-                if !self.logged_in {
-                    self.toast(crate::tr!("status-sign-in-like"));
-                    return;
-                }
                 // Liked again while its unlike waits: that unlike just doesn't go.
                 if self.unliking_soon(&t.id) {
                     return self.undo();
                 }
                 // Optimistic: update the like state and the cached Liked songs list now.
                 self.set_liked(std::slice::from_ref(&t), true);
-                self.backend.request(Req::Like { video_id: t.id, like: true });
+                self.send(Req::Like { video_id: t.id, like: true });
             }
             // The heart of what's playing stands for both a music video and the song version
             // standing in for it: taking it away takes both likes, whichever are there.
@@ -315,7 +307,7 @@ impl App {
                 let skip_generation = (!self.jam.guest() && (self.current_id() == id || self.playing_id() == id)).then_some(self.generation);
                 self.rating(|id| id == t.id);
                 self.set_liked(std::slice::from_ref(&t), false);
-                self.backend.request(Req::Dislike { video_id: t.id, skip_generation });
+                self.send(Req::Dislike { video_id: t.id, skip_generation });
             }
             Action::RemoveDislike(video_id) => {
                 if !self.logged_in { self.toast(crate::tr!("status-sign-in-rate")); return; }
@@ -340,6 +332,10 @@ impl App {
                 self.backend.request(Req::Download { track, for_video });
             }
             Action::DownloadMany(target, title, tracks) => {
+                let tracks = tracks.or_else(|| match &target {
+                    Some(Target::Playlist(id)) => self.own_collection(id).map(|c| c.tracks),
+                    _ => None,
+                });
                 self.backend.request(Req::DownloadMany { target, title, tracks, confirmed: false, kept: None });
             }
             Action::DeleteDownload(t) => self.backend.request(Req::Delete { track: t }),
@@ -352,10 +348,9 @@ impl App {
             }
             Action::KeepDownloaded(id, on) => self.keep_downloaded(&id, on),
             Action::AddToPlaylist(tracks) => {
-                if !self.logged_in { return self.toast(crate::tr!("status-sign-in-edit")); }
                 // One song: YouTube Music says which playlists have it, to tick them.
                 let ticks = match &tracks[..] {
-                    [t] => {
+                    [t] if self.logged_in => {
                         self.backend.request(Req::PlaylistsWith(t.id.clone()));
                         super::dialogs::Ticks::new(super::dialogs::Membership::Asking)
                     }
@@ -392,6 +387,10 @@ impl App {
                 let Some(c) = self.current_collection().filter(|c| c.owned && !c.is_album && c.tracks.get(from).is_some_and(|t| t.id == id)) else { return };
                 let playlist_id = c.id.clone();
                 match c.move_row(from, gap) {
+                    Some(_) if own_lists::is_own(&playlist_id) => {
+                        self.selection.clear();
+                        self.own_order(&playlist_id);
+                    }
                     Some((set_id, before)) => {
                         // Picked rows go by number.
                         self.selection.clear();
@@ -402,8 +401,7 @@ impl App {
                 }
             }
             Action::NewPlaylist(tracks) => {
-                if self.logged_in { self.dialog = Some(Dialog::NewPlaylist { title: String::new(), tracks }); }
-                else { self.toast(crate::tr!("status-sign-in-create")); }
+                self.dialog = Some(Dialog::NewPlaylist { title: String::new(), tracks, own: !self.logged_in });
             }
             Action::SortPlaylist(id, actions) => {
                 self.sorting.insert(id.clone(), super::lists::SortWait::new(actions.clone()));
@@ -878,7 +876,7 @@ impl App {
 /// Whether a link to it opens for others: an uploaded album's or artist's page opens
 /// only for the account that uploaded it.
 pub(super) fn shareable(target: &Target) -> bool {
-    !matches!(target, Target::Album(id) | Target::Artist(id) if crate::ytm::uploaded(id))
+    !matches!(target, Target::Album(id) | Target::Artist(id) if crate::ytm::uploaded(id)) && !matches!(target, Target::Playlist(id) if own_lists::is_own(id))
 }
 
 fn share_url(target: &Target, plain: bool) -> String {

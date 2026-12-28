@@ -6,9 +6,12 @@
 //! lets nothing in on one side doesn't matter. Over it each tells what it plays, and does
 //! what the other asks.
 //!
-//! A device has to be let in once, by someone at the other one. From then on both hold a
-//! key, and each proves it has it over a number the other makes up (HMAC), so the key
-//! isn't sent again.
+//! Everything over it is sealed (`seal.rs`). A device has to be let in once, by someone at
+//! the other one, who compares the code both show. From then on both hold a key, and each
+//! proves it has it for this very connection (HMAC), so the key isn't sent again.
+//!
+//! Two that are the same person's also keep their liked songs and playlists the same
+//! (`shared.rs`), if that's on at both.
 //!
 //! The network runs on a thread of its own. The UI talks to it through channels and is
 //! woken when something arrives. The phone's end is `lib/player/connect.dart`.
@@ -22,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use futures_util::{SinkExt, StreamExt};
+use anyhow::Context;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -31,6 +35,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::model::Track;
+use crate::seal::{self, Half, hex, unhex};
+use crate::shared::{Have, Library};
 
 /// Where devices say they're here (UDP). A second copy on one computer takes any port.
 const FIND_PORT: u16 = 26542;
@@ -45,7 +51,7 @@ const DIAL_AGAIN: Duration = Duration::from_secs(6);
 /// A device that isn't let in and asks for nothing is let go of.
 const STRANGER_STAYS: Duration = Duration::from_secs(90);
 const MAX_LINKS: usize = 16;
-const MAX_MESSAGE: usize = 4 << 20;
+const MAX_MESSAGE: usize = 8 << 20;
 /// Songs of a queue sent at most, and how many of them from before the one playing.
 pub const QUEUE_MAX: usize = 500;
 pub const QUEUE_BEFORE: usize = 50;
@@ -74,6 +80,8 @@ pub struct Device {
     pub name: String,
     pub kind: Kind,
     pub ready: bool,
+    /// Its liked songs and playlists are kept the same as these, as far as this end goes.
+    pub sync: bool,
 }
 
 /// What a device plays.
@@ -118,7 +126,8 @@ pub enum Cmd {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 enum Msg {
-    Hello { v: u32, id: String, name: String, kind: Kind, nonce: String },
+    /// The opener's number, which it had committed to.
+    Open { number: String },
     /// Proof of holding the key; none without one.
     Auth { mac: Option<String> },
     /// Asks to be let in.
@@ -131,8 +140,30 @@ enum Msg {
         #[serde(flatten)]
         cmd: Cmd,
     },
+    /// Whether this end keeps its library the same as the other's.
+    Sync { on: bool },
+    /// What its library has, in short. Answered with what that lacks.
+    Have(Have),
+    Library(Library),
     Ping,
 }
+
+/// How each end greets the other, before anything is sealed. The opener gives a `commit`,
+/// and then the other its `number`.
+#[derive(Debug, Serialize, Deserialize)]
+struct Hello {
+    v: u32,
+    id: String,
+    name: String,
+    kind: Kind,
+    key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<String>,
+}
+
+const VERSION: u32 = 2;
 
 /// The UDP datagram. `call` names the device the sender would like a connection from.
 #[derive(Debug, Serialize, Deserialize)]
@@ -152,7 +183,10 @@ struct Here {
 pub enum Event {
     Devices(Vec<Device>),
     /// `name` asks to be let in: `To::Answer` it.
-    Ask { id: String, name: String },
+    /// `code` is on its screen too.
+    Ask { id: String, name: String, code: String },
+    /// This one asks it to be let in, and this is the code to compare.
+    Asking { id: String, code: String },
     /// Let in, and connected.
     Ready(String),
     Denied(String),
@@ -160,14 +194,31 @@ pub enum Event {
     State(String, Play),
     Cmd { from: String, n: u64, cmd: Cmd },
     Lost(String),
+    /// From now on both ends keep their libraries the same.
+    Syncs(String),
+    /// What its library has.
+    Have(String, Have),
+    Library(String, Library),
 }
 
 enum To {
     Pair(String),
-    Answer(String, bool),
+    /// Let it in or not, and whether it's the same person's.
+    Answer(String, bool, bool),
+    Sync(String, bool),
+    /// What this library has, for `None` everyone.
+    Have(Option<String>, Have),
+    /// Songs and playlists, to one, or to everyone but one.
+    Library(Whom, Library),
     /// What this device plays, its queue's fingerprint, and the last request done for each.
     Publish(Play, u64, HashMap<String, u64>),
     Cmd { to: String, n: u64, cmd: Cmd },
+}
+
+/// Whom something of the library goes to.
+pub enum Whom {
+    Only(String),
+    But(Option<String>),
 }
 
 /// Where requests to one device go. Numbered, so its answers can be told from what it said
@@ -203,7 +254,9 @@ pub struct Connect {
 
 impl Connect {
     pub fn start(data_dir: &Path, name: String, wake: impl Fn() + Send + Sync + 'static) -> anyhow::Result<Self> {
-        Self::start_on(data_dir, name, Kind::Pc, FIND_PORT, LINK_PORT, wake)
+        // Dev hook, to try it beside a copy in use.
+        let find = std::env::var("YTM_CONNECT_PORT").ok().filter(|_| cfg!(debug_assertions)).and_then(|p| p.parse().ok()).unwrap_or(FIND_PORT);
+        Self::start_on(data_dir, name, Kind::Pc, find, LINK_PORT, wake)
     }
 
     fn start_on(data_dir: &Path, name: String, kind: Kind, find: u16, link: u16, wake: impl Fn() + Send + Sync + 'static) -> anyhow::Result<Self> {
@@ -245,8 +298,20 @@ impl Connect {
         let _ = self.tx.send(To::Pair(id.to_owned()));
     }
 
-    pub fn answer(&self, id: &str, yes: bool) {
-        let _ = self.tx.send(To::Answer(id.to_owned(), yes));
+    pub fn answer(&self, id: &str, yes: bool, sync: bool) {
+        let _ = self.tx.send(To::Answer(id.to_owned(), yes, sync));
+    }
+
+    pub fn sync(&self, id: &str, on: bool) {
+        let _ = self.tx.send(To::Sync(id.to_owned(), on));
+    }
+
+    pub fn have(&self, to: Option<&str>, have: Have) {
+        let _ = self.tx.send(To::Have(to.map(str::to_owned), have));
+    }
+
+    pub fn library(&self, to: Whom, library: Library) {
+        let _ = self.tx.send(To::Library(to, library));
     }
 
     pub fn publish(&self, play: Play, queue: u64, done: HashMap<String, u64>) {
@@ -258,8 +323,12 @@ impl Connect {
 #[derive(Default, Serialize, Deserialize)]
 struct Book {
     id: String,
+    /// `keys` were 1.1's, which went over the network as they are.
     #[serde(default)]
-    keys: HashMap<String, String>,
+    sealed_keys: HashMap<String, String>,
+    /// Those whose library is kept the same as this one's.
+    #[serde(default)]
+    sync: std::collections::BTreeSet<String>,
     #[serde(skip)]
     file: PathBuf,
 }
@@ -283,25 +352,17 @@ impl Book {
     }
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn random(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     getrandom::fill(&mut b).expect("the system's random numbers");
     hex(&b)
 }
 
-/// Proof that `id` holds `key`, for whoever made up `nonce`.
-fn proof(key: &str, id: &str, nonce: &str) -> Hmac<sha2::Sha256> {
+/// Proof that `id` holds `key`, for the connection of this `bind` only.
+fn proof(key: &str, id: &str, bind: &str) -> Hmac<sha2::Sha256> {
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).expect("any length");
-    mac.update(format!("duotone:{id}:{nonce}").as_bytes());
+    mac.update(format!("duotone:{id}:{bind}").as_bytes());
     mac
-}
-
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    (s.len().is_multiple_of(2) && s.is_ascii()).then(|| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect())?
 }
 
 /// Another device could send anything: only songs a jam's guest could be sent.
@@ -349,18 +410,30 @@ struct Seen {
 
 /// What a link's own task tells the loop.
 enum Wire {
-    Open(u64, mpsc::UnboundedSender<String>, bool),
+    Open(u64, Box<Opened>),
     Got(u64, Box<Msg>),
     Closed(u64),
+}
+
+/// A connection that's sealed, and who says to be at the other end.
+struct Opened {
+    out: mpsc::UnboundedSender<String>,
+    ours: bool,
+    hello: Hello,
+    bind: String,
+    code: String,
 }
 
 struct Link {
     out: mpsc::UnboundedSender<String>,
     /// This end opened it.
     ours: bool,
-    /// What this end made up for the other to prove its key over.
-    nonce: String,
-    peer: Option<(String, String, Kind)>,
+    /// What proofs are for, and the code people compare.
+    bind: String,
+    code: String,
+    peer: (String, String, Kind),
+    /// It keeps its library the same as this one's.
+    syncs: bool,
     ready: bool,
     asked: bool,
     asks: bool,
@@ -380,7 +453,7 @@ impl Link {
     }
 
     fn is(&self, id: &str) -> bool {
-        self.peer.as_ref().is_some_and(|p| p.0 == id)
+        self.peer.0 == id
     }
 }
 
@@ -473,7 +546,7 @@ impl Net {
 
     fn me(&self, re: bool) -> Vec<u8> {
         let call = self.wanted.as_ref().map(|w| w.0.clone());
-        serde_json::to_vec(&Here { duotone: 1, id: self.book.id.clone(), name: self.name.clone(), kind: self.kind, port: self.port, re, call }).unwrap_or_default()
+        serde_json::to_vec(&Here { duotone: VERSION, id: self.book.id.clone(), name: self.name.clone(), kind: self.kind, port: self.port, re, call }).unwrap_or_default()
     }
 
     /// Every network this device is on, and this computer itself (another copy, or a test).
@@ -494,7 +567,7 @@ impl Net {
     }
 
     async fn here(&mut self, h: Here, from: SocketAddr) {
-        if h.duotone != 1 || h.id == self.book.id || h.id.is_empty() || h.id.len() > 64 {
+        if h.duotone != VERSION || h.id == self.book.id || h.id.is_empty() || h.id.len() > 64 {
             return;
         }
         if !h.re {
@@ -524,7 +597,7 @@ impl Net {
     fn dial(&mut self) {
         let due: Vec<String> = self.seen.iter().filter(|(id, s)| {
             let wanted = self.wanted.as_ref().is_some_and(|w| w.0 == **id);
-            let known = self.book.keys.contains_key(*id);
+            let known = self.book.sealed_keys.contains_key(*id);
             (wanted || known && (self.book.id < **id || s.first.elapsed() > Duration::from_secs(4))) && !self.linked(id)
         }).map(|(id, _)| id.clone()).collect();
         for id in due {
@@ -546,6 +619,7 @@ impl Net {
     fn link(&mut self, stream: Option<TcpStream>, to: Option<SocketAddr>) {
         self.next_link += 1;
         let (no, wire) = (self.next_link, self.wire.clone());
+        let me = (self.book.id.clone(), self.name.clone(), self.kind);
         tokio::spawn(async move {
             let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
             let opening = async {
@@ -565,8 +639,8 @@ impl Net {
                 }
             };
             match tokio::time::timeout(Duration::from_secs(5), opening).await {
-                Ok(Ok(Either::In(s))) => carry(s, no, false, wire).await,
-                Ok(Ok(Either::Out(s))) => carry(s, no, true, wire).await,
+                Ok(Ok(Either::In(s))) => carry(s, no, false, me, wire).await,
+                Ok(Ok(Either::Out(s))) => carry(s, no, true, me, wire).await,
                 Ok(Err(e)) => log::debug!("connect: {to:?}: {e}"),
                 Err(_) => log::debug!("connect: {to:?}: no answer"),
             }
@@ -575,12 +649,7 @@ impl Net {
 
     fn wire(&mut self, w: Wire) {
         match w {
-            Wire::Open(no, out, ours) => {
-                let now = Instant::now();
-                let l = Link { out, ours, nonce: random(16), peer: None, ready: false, asked: false, asks: false, opened: now, heard: now, queue: None, its_queue: Vec::new() };
-                l.send(&Msg::Hello { v: 1, id: self.book.id.clone(), name: self.name.clone(), kind: self.kind, nonce: l.nonce.clone() });
-                self.links.insert(no, l);
-            }
+            Wire::Open(no, o) => self.open(no, *o),
             Wire::Closed(no) => self.close(no),
             Wire::Got(no, msg) => self.got(no, *msg),
         }
@@ -588,12 +657,41 @@ impl Net {
 
     fn close(&mut self, no: u64) {
         let Some(l) = self.links.remove(&no) else { return };
-        if l.ready
-            && let Some((id, ..)) = l.peer
-            && !self.links.values().any(|o| o.ready && o.is(&id))
-        {
+        let id = l.peer.0;
+        if l.ready && !self.links.values().any(|o| o.ready && o.is(&id)) {
             log::info!("connect: lost {id}");
             self.emit(Event::Lost(id));
+        }
+    }
+
+    fn open(&mut self, no: u64, o: Opened) {
+        let (id, ours) = (o.hello.id, o.ours);
+        let good = o.hello.v == VERSION && id != self.book.id && !id.is_empty() && id.len() <= 64;
+        // Dropping its sender ends it.
+        if !good {
+            return;
+        }
+        // Both opened one at once: both keep the one from the lower id. Otherwise the newer
+        // is the live one.
+        let lower = if ours { self.book.id < id } else { id < self.book.id };
+        let other = self.links.iter().find(|(_, l)| l.is(&id)).map(|(o, l)| (*o, l.opened.elapsed() < Duration::from_secs(5) && l.ours != ours));
+        if let Some((old, at_once)) = other {
+            if at_once && !lower {
+                return;
+            }
+            // One in use stays until the new one has proved who it is.
+            if !self.links[&old].ready {
+                self.links.remove(&old);
+            }
+        }
+        let now = Instant::now();
+        let name: String = o.hello.name.chars().filter(|c| !c.is_control()).take(60).collect();
+        let l = Link { out: o.out, ours, bind: o.bind, code: o.code, peer: (id.clone(), name, o.hello.kind), syncs: false, ready: false, asked: false, asks: false, opened: now, heard: now, queue: None, its_queue: Vec::new() };
+        let mac = self.book.sealed_keys.get(&id).map(|k| hex(&proof(k, &self.book.id, &l.bind).finalize().into_bytes()));
+        l.send(&Msg::Auth { mac });
+        self.links.insert(no, l);
+        if self.wanted.as_ref().is_some_and(|w| w.0 == id) && !self.book.sealed_keys.contains_key(&id) {
+            self.ask(no);
         }
     }
 
@@ -601,34 +699,10 @@ impl Net {
         let Some(l) = self.links.get_mut(&no) else { return };
         l.heard = Instant::now();
         match msg {
-            Msg::Hello { v: 1, id, name, kind, nonce } if l.peer.is_none() && id != self.book.id && !id.is_empty() && id.len() <= 64 => {
-                let mac = self.book.keys.get(&id).map(|k| hex(&proof(k, &self.book.id, &nonce).finalize().into_bytes()));
-                l.send(&Msg::Auth { mac });
-                let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
-                l.peer = Some((id.clone(), name, kind));
-                let ours = l.ours;
-                // Both opened one at once: both keep the one from the lower id. Otherwise
-                // the newer is the live one.
-                let lower = if ours { self.book.id < id } else { id < self.book.id };
-                let other = self.links.iter().find(|(o, l)| **o != no && l.is(&id)).map(|(o, l)| (*o, l.opened.elapsed() < Duration::from_secs(5) && l.ours != ours));
-                if let Some((old, at_once)) = other {
-                    if at_once && !lower {
-                        self.links.remove(&no);
-                        return;
-                    }
-                    // One in use stays until the new one has proved who it is.
-                    if !self.links[&old].ready {
-                        self.links.remove(&old);
-                    }
-                }
-                if self.wanted.as_ref().is_some_and(|w| w.0 == id) && !self.book.keys.contains_key(&id) {
-                    self.ask(no);
-                }
-            }
             Msg::Auth { mac } => {
-                let Some((id, ..)) = l.peer.clone() else { return };
-                let good = |k: &String| mac.as_deref().and_then(unhex).is_some_and(|m| proof(k, &id, &l.nonce).verify_slice(&m).is_ok());
-                if self.book.keys.get(&id).is_some_and(good) {
+                let id = l.peer.0.clone();
+                let good = |k: &String| mac.as_deref().and_then(unhex).is_some_and(|m| proof(k, &id, &l.bind).verify_slice(&m).is_ok());
+                if self.book.sealed_keys.get(&id).is_some_and(good) {
                     self.ready(no);
                 } else if self.wanted.as_ref().is_some_and(|w| w.0 == id) {
                     // Its side has forgotten this one: ask again.
@@ -636,19 +710,22 @@ impl Net {
                 }
             }
             Msg::Pair if !l.asks => {
-                let Some((id, name, _)) = l.peer.clone() else { return };
+                let (id, name, _) = l.peer.clone();
                 l.asks = true;
-                self.emit(Event::Ask { id, name });
+                let code = l.code.clone();
+                self.emit(Event::Ask { id, name, code });
             }
             Msg::Paired { key } if l.asked && key.len() >= 32 => {
-                let Some((id, ..)) = l.peer.clone() else { return };
-                self.book.keys.insert(id, key);
+                let id = l.peer.0.clone();
+                // Picked here, so it's one of the listener's own, if it says so too.
+                self.book.sync.insert(id.clone());
+                self.book.sealed_keys.insert(id, key);
                 self.book.save();
                 self.ready(no);
             }
             Msg::Denied if l.asked => {
                 l.asked = false;
-                let Some((id, ..)) = l.peer.clone() else { return };
+                let id = l.peer.0.clone();
                 self.wanted = None;
                 self.emit(Event::Denied(id));
             }
@@ -660,13 +737,33 @@ impl Net {
                 }
                 p.queue = Some(l.its_queue.clone());
                 p.vol = if p.vol.is_finite() { p.vol.clamp(0.0, 1.0) } else { 1.0 };
-                let Some((id, ..)) = l.peer.clone() else { return };
+                let id = l.peer.0.clone();
                 self.emit(Event::State(id, p));
             }
             Msg::Cmd { n, cmd } if l.ready => {
-                let Some((from, ..)) = l.peer.clone() else { return };
+                let from = l.peer.0.clone();
                 if let Some(cmd) = clean_cmd(cmd) {
                     self.emit(Event::Cmd { from, n, cmd });
+                }
+            }
+            Msg::Sync { on } if l.ready => {
+                let news = on && !l.syncs;
+                l.syncs = on;
+                let id = l.peer.0.clone();
+                if news && self.book.sync.contains(&id) {
+                    self.emit(Event::Syncs(id));
+                }
+            }
+            Msg::Have(have) if l.ready && l.syncs => {
+                let id = l.peer.0.clone();
+                if self.book.sync.contains(&id) {
+                    self.emit(Event::Have(id, have));
+                }
+            }
+            Msg::Library(library) if l.ready && l.syncs => {
+                let id = l.peer.0.clone();
+                if self.book.sync.contains(&id) && !library.is_empty() {
+                    self.emit(Event::Library(id, library));
                 }
             }
             _ => {}
@@ -677,13 +774,16 @@ impl Net {
         let Some(l) = self.links.get_mut(&no).filter(|l| !l.asked && !l.ready) else { return };
         l.asked = true;
         l.send(&Msg::Pair);
+        let (id, code) = (l.peer.0.clone(), l.code.clone());
+        self.emit(Event::Asking { id, code });
     }
 
     fn ready(&mut self, no: u64) {
         let Some(l) = self.links.get_mut(&no).filter(|l| !l.ready) else { return };
         l.ready = true;
         l.queue = None;
-        let Some((id, name, _)) = l.peer.clone() else { return };
+        l.send(&Msg::Sync { on: self.book.sync.contains(&l.peer.0) });
+        let (id, name, _) = l.peer.clone();
         log::info!("connect: \"{name}\" ({id})");
         self.links.retain(|o, l| *o == no || !l.is(&id));
         if self.wanted.as_ref().is_some_and(|w| w.0 == id) {
@@ -698,7 +798,7 @@ impl Net {
     fn tell(&mut self, no: u64) {
         let (Some((play, sig, done)), Some(l)) = (&self.play, self.links.get_mut(&no).filter(|l| l.ready)) else { return };
         let mut p = play.clone();
-        p.n = l.peer.as_ref().and_then(|p| done.get(&p.0)).copied().unwrap_or(0);
+        p.n = done.get(&l.peer.0).copied().unwrap_or(0);
         if l.queue == Some(*sig) {
             p.queue = None;
         }
@@ -717,7 +817,35 @@ impl Net {
                     self.dial_to(&id);
                 }
             }
-            To::Answer(id, yes) => {
+            To::Sync(id, on) => {
+                let changed = if on { self.book.sync.insert(id.clone()) } else { self.book.sync.remove(&id) };
+                if !changed {
+                    return;
+                }
+                self.book.save();
+                if let Some(l) = self.links.values().find(|l| l.ready && l.is(&id)) {
+                    l.send(&Msg::Sync { on });
+                    if on && l.syncs {
+                        self.emit(Event::Syncs(id));
+                    }
+                }
+            }
+            To::Have(id, have) => {
+                for l in self.syncing().filter(|l| id.as_ref().is_none_or(|id| l.is(id))) {
+                    l.send(&Msg::Have(have.clone()));
+                }
+            }
+            To::Library(whom, library) => {
+                let parts = library.parts();
+                let to = self.syncing().filter(|l| match &whom {
+                    Whom::Only(id) => l.is(id),
+                    Whom::But(id) => !id.as_ref().is_some_and(|id| l.is(id)),
+                });
+                for l in to {
+                    parts.iter().for_each(|p| l.send(&Msg::Library(p.clone())));
+                }
+            }
+            To::Answer(id, yes, sync) => {
                 let Some((no, l)) = self.links.iter_mut().find(|(_, l)| l.asks && l.is(&id)) else { return };
                 l.asks = false;
                 if !yes {
@@ -726,7 +854,12 @@ impl Net {
                 let no = *no;
                 let key = random(32);
                 l.send(&Msg::Paired { key: key.clone() });
-                self.book.keys.insert(id, key);
+                if sync {
+                    self.book.sync.insert(id.clone());
+                } else {
+                    self.book.sync.remove(&id);
+                }
+                self.book.sealed_keys.insert(id, key);
                 self.book.save();
                 self.ready(no);
             }
@@ -745,6 +878,11 @@ impl Net {
         }
     }
 
+    /// Connections to those whose library is kept the same, at both ends.
+    fn syncing(&self) -> impl Iterator<Item = &Link> {
+        self.links.values().filter(|l| l.ready && l.syncs && self.book.sync.contains(&l.peer.0))
+    }
+
     fn tidy(&mut self) {
         let dead: Vec<u64> = self.links.iter().filter(|(_, l)| {
             l.heard.elapsed() > SILENT_AFTER || (!l.ready && l.opened.elapsed() > STRANGER_STAYS)
@@ -758,12 +896,12 @@ impl Net {
     }
 
     fn tell_devices(&mut self) {
-        let mut all: Vec<Device> = self.seen.iter().map(|(id, s)| Device { id: id.clone(), name: s.name.clone(), kind: s.kind, ready: false }).collect();
+        let mut all: Vec<Device> = self.seen.iter().map(|(id, s)| Device { id: id.clone(), name: s.name.clone(), kind: s.kind, ready: false, sync: self.book.sync.contains(id) }).collect();
         for l in self.links.values() {
-            let Some((id, name, kind)) = &l.peer else { continue };
+            let (id, name, kind) = &l.peer;
             match all.iter_mut().find(|d| d.id == *id) {
                 Some(d) => d.ready |= l.ready,
-                None => all.push(Device { id: id.clone(), name: name.clone(), kind: *kind, ready: l.ready }),
+                None => all.push(Device { id: id.clone(), name: name.clone(), kind: *kind, ready: l.ready, sync: self.book.sync.contains(id) }),
             }
         }
         all.sort_by(|a, b| (a.name.to_lowercase(), &a.id).cmp(&(b.name.to_lowercase(), &b.id)));
@@ -779,28 +917,79 @@ enum Either<A, B> {
     Out(B),
 }
 
+/// The greetings, after which all is sealed. `me`: this device's id, name and kind.
+async fn greet<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>, ours: bool, me: (String, String, Kind)) -> anyhow::Result<(Hello, seal::Joined, String)> {
+    async fn next<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>) -> anyhow::Result<Message> {
+        loop {
+            match ws.next().await.context("it hung up")?? {
+                m @ (Message::Text(_) | Message::Binary(_)) if m.len() <= 4096 => return Ok(m),
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => anyhow::bail!("not a greeting"),
+            }
+        }
+    }
+    let half = Half::new();
+    let (id, name, kind) = me;
+    let hello = Hello { v: VERSION, id, name, kind, key: half.public(), commit: ours.then(|| half.commit()), number: (!ours).then(|| hex(&half.number)) };
+    let hello = serde_json::to_string(&hello)?;
+    if ours {
+        ws.send(Message::text(hello.clone())).await?;
+    }
+    let theirs = next(ws).await?.into_text()?.to_string();
+    if !ours {
+        ws.send(Message::text(hello.clone())).await?;
+    }
+    let them: Hello = serde_json::from_str(&theirs)?;
+    let mut all = if ours { half.join(&them.key, &hello, &theirs, true)? } else { half.join(&them.key, &theirs, &hello, false)? };
+    // The opener's number, now that it can't pick another.
+    let number = if ours {
+        let open = serde_json::to_string(&Msg::Open { number: hex(&half.number) })?;
+        ws.send(Message::binary(all.out.close(&open))).await?;
+        half.number.to_vec()
+    } else {
+        let said = all.into.open(&next(ws).await?.into_data())?;
+        let Msg::Open { number } = serde_json::from_str(&said)? else { anyhow::bail!("no number") };
+        let number = unhex(&number).context("no number")?;
+        anyhow::ensure!(them.commit.as_deref() == Some(seal::commit(&number).as_str()), "another number than it said");
+        number
+    };
+    let code = all.code(&number);
+    Ok((them, all, code))
+}
+
 /// Passes messages between a connection and the loop until either lets go.
-async fn carry<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(ws: WebSocketStream<S>, no: u64, ours: bool, wire: mpsc::UnboundedSender<Wire>) {
+async fn carry<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(mut ws: WebSocketStream<S>, no: u64, ours: bool, me: (String, String, Kind), wire: mpsc::UnboundedSender<Wire>) {
+    let (hello, mut seals, code) = match tokio::time::timeout(Duration::from_secs(5), greet(&mut ws, ours, me)).await {
+        Ok(Ok(all)) => all,
+        Ok(Err(e)) => return log::debug!("connect: greeting: {e:#}"),
+        Err(_) => return log::debug!("connect: greeting: no answer"),
+    };
     let (out, mut queued) = mpsc::unbounded_channel::<String>();
     let (mut write, mut read) = ws.split();
-    let _ = wire.send(Wire::Open(no, out, ours));
+    let _ = wire.send(Wire::Open(no, Box::new(Opened { out, ours, hello, bind: seals.bind.clone(), code })));
     loop {
         tokio::select! {
             text = queued.recv() => match text {
-                Some(t) => if write.send(Message::text(t)).await.is_err() { break },
+                Some(t) => if write.send(Message::binary(seals.out.close(&t))).await.is_err() { break },
                 None => {
                     let _ = write.close().await;
                     break;
                 }
             },
             got = read.next() => match got {
-                Some(Ok(Message::Text(t))) => match serde_json::from_str::<Msg>(&t) {
-                    Ok(m) => { let _ = wire.send(Wire::Got(no, Box::new(m))); }
-                    // Something a newer version says.
-                    Err(e) => log::debug!("connect: {e}"),
-                },
-                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
-                Some(Ok(_)) => {}
+                Some(Ok(Message::Binary(b))) => {
+                    let Ok(t) = seals.into.open(&b) else {
+                        log::warn!("connect: a message that wasn't sealed by the other end");
+                        break;
+                    };
+                    match serde_json::from_str::<Msg>(&t) {
+                        Ok(m) => { let _ = wire.send(Wire::Got(no, Box::new(m))); }
+                        // Something a newer version says.
+                        Err(e) => log::debug!("connect: {e}"),
+                    }
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => break,
             },
         }
     }
@@ -876,8 +1065,28 @@ mod tests {
         sees(&mut a, &ib);
 
         a.net.pair(&ib);
-        assert_eq!(b.wait("asked", |e| if let Event::Ask { id, .. } = e { Some(id.clone()) } else { None }), ia);
-        b.net.answer(&ia, false);
+        let (id, code) = b.wait("asked", |e| if let Event::Ask { id, code, .. } = e { Some((id.clone(), code.clone())) } else { None });
+        assert_eq!(id, ia);
+        // Both show the same: the last, as each may have opened a connection at once.
+        let mut codes = [String::new(), code];
+        let end = Instant::now() + Duration::from_secs(5);
+        while codes[0] != codes[1] {
+            assert!(Instant::now() < end, "{codes:?}");
+            for e in a.net.events.try_iter() {
+                if let Event::Asking { code, .. } = &e {
+                    codes[0] = code.clone();
+                }
+                a.past.push(e);
+            }
+            for e in b.net.events.try_iter() {
+                if let Event::Ask { code, .. } = &e {
+                    codes[1] = code.clone();
+                }
+                b.past.push(e);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        b.net.answer(&ia, false, false);
         a.wait("denied", |e| matches!(e, Event::Denied(_)).then_some(()));
         // Not let in: nothing was told, and nothing it asks is done.
         assert!(!a.past.iter().any(|e| matches!(e, Event::State(..) | Event::Ready(_))));
@@ -885,7 +1094,7 @@ mod tests {
 
         a.net.pair(&ib);
         b.wait("asked again", |e| matches!(e, Event::Ask { .. }).then_some(()));
-        b.net.answer(&ia, true);
+        b.net.answer(&ia, true, true);
         a.wait("ready", |e| matches!(e, Event::Ready(id) if *id == ib).then_some(()));
         let told = a.wait("told", |e| if let Event::State(_, p) = e { Some(p.clone()) } else { None });
         assert_eq!((told.pos, told.index, told.queue.unwrap().len()), (5000, 1, 2));
@@ -901,6 +1110,22 @@ mod tests {
         b.net.publish(Play { pos: 42, queue: play.queue.clone(), ..play }, 7, HashMap::from([(ia.clone(), n)]));
         let told = a.wait("told again", |e| if let Event::State(_, p) = e { Some(p.clone()) } else { None });
         assert_eq!((told.n, told.pos, told.queue.unwrap().len()), (n, 42, 2));
+
+        // Both are the same person's: each hears so, and gets what the other sends.
+        for d in [&mut a, &mut b] {
+            // It may have been heard while something else was waited for.
+            if !d.past.iter().any(|e| matches!(e, Event::Syncs(_))) {
+                d.wait("syncs", |e| matches!(e, Event::Syncs(_)).then_some(()));
+            }
+        }
+        let likes = Library { likes: [("aaaaaaaaaaa".to_owned(), crate::shared::Mark { at: 1, track: Some(track("aaaaaaaaaaa")) })].into(), ..Default::default() };
+        a.net.library(Whom::But(None), likes.clone());
+        assert_eq!(b.wait("a like", |e| if let Event::Library(_, l) = e { Some(l.clone()) } else { None }), likes);
+        // Turned off at one end, neither does.
+        b.net.sync(&ia, false);
+        a.net.library(Whom::But(None), likes);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!b.net.events.try_iter().any(|e| matches!(e, Event::Library(..))));
 
         // The key is kept: back after a restart, it's let in without asking.
         let dir = b.dir.clone();
@@ -920,7 +1145,7 @@ mod tests {
         let dir = |n: &str| std::env::temp_dir().join(format!("duotone-connect-{}-{n}-{port}", std::process::id()));
         for (n, id, other, key) in [("c", "c0", "d0", "1".repeat(64)), ("d", "d0", "c0", "2".repeat(64))] {
             std::fs::create_dir_all(dir(n)).unwrap();
-            std::fs::write(dir(n).join("connect.json"), serde_json::json!({ "id": id, "keys": { other: key } }).to_string()).unwrap();
+            std::fs::write(dir(n).join("connect.json"), serde_json::json!({ "id": id, "sealed_keys": { other: key } }).to_string()).unwrap();
         }
         let (mut c, d) = (Dev::new("c", port), Dev::new("d", port));
         c.net.publish(Play::default(), 1, HashMap::new());

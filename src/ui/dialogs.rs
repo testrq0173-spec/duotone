@@ -9,7 +9,7 @@ use crate::model::{Target, Track};
 use crate::theme;
 use crate::ytm::Duplicates;
 
-use super::{Action, App, Dialog, NewCover, Page, BackupPrompt, SongCredits, notes, pages, widgets};
+use super::{Action, App, Dialog, NewCover, Page, BackupPrompt, SongCredits, notes, own_lists, pages, widgets};
 
 /// A large download asked about before it starts, even while another dialog is open.
 pub(super) struct DownloadConfirmation {
@@ -220,7 +220,11 @@ impl App {
                                 if let Target::Playlist(id) = &card.target {
                                     // Keyed by playlist, so a row the list shifts under a press
                                     // isn't clicked in its place.
-                                    let tick = ticks.tick(id);
+                                    let tick = match &tracks[..] {
+                                        // What it has is known here.
+                                        [t] if own_lists::is_own(id) => if self.own_has(id, &t.id) { Tick::On } else { Tick::Off },
+                                        _ => ticks.tick(id),
+                                    };
                                     if ui.push_id(id, |ui| dialog_row(ui, Some(&card.thumbs), None, &card.title, Some(tick))).inner {
                                         match tick {
                                             Tick::Off | Tick::Unknown => {
@@ -254,19 +258,38 @@ impl App {
                         ui.add_space(18.0);
                         done |= done_button(ui);
                     }
-                    Dialog::NewPlaylist { title, tracks } => {
+                    Dialog::NewPlaylist { title, tracks, own } => {
                         let name = text_field(ui, crate::tr!("dialog-name"), title, false, crate::tr!("dialog-my-playlist"));
                         if ui.memory(|m| m.focused().is_none()) { name.request_focus(); }
                         ui.add_space(8.0);
-                        ui.label(egui::RichText::new(crate::tr!("dialog-private-desc")).font(theme::regular(12.5)).color(theme::text_faint()));
+                        let about = if *own { crate::tr!("own-lists-desc") } else { crate::tr!("dialog-private-desc") };
+                        ui.add(egui::Label::new(egui::RichText::new(about).font(theme::regular(12.5)).color(theme::text_faint())).wrap());
+                        if self.logged_in {
+                            ui.add_space(12.0);
+                            pages::setting_row(ui, crate::tr!("own-lists-toggle"), None, |ui| {
+                                pages::toggle(ui, own, crate::tr!("own-lists-toggle"));
+                            });
+                        }
                         ui.add_space(24.0);
                         let enter = name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let (ok, _, cancel) = dialog_buttons(ui, crate::tr!("ui-create"), None, !title.trim().is_empty(), accent);
-                        if (ok || enter) && !title.trim().is_empty() {
+                        if (ok || enter) && !title.trim().is_empty() && *own {
+                            self.own_create(title.trim(), tracks);
+                            done = true;
+                        } else if (ok || enter) && !title.trim().is_empty() {
                             self.backend.request(Req::CreatePlaylist { title: title.trim().to_owned(), video_ids: tracks.iter().map(|t| t.id.clone()).collect() });
                             done = true;
                         }
                         done |= cancel;
+                    }
+                    Dialog::EditPlaylist { id, title, .. } if own_lists::is_own(id) => {
+                        text_field(ui, crate::tr!("dialog-name"), title, false, crate::tr!("dialog-playlist-name"));
+                        ui.add_space(26.0);
+                        let (ok, _, cancel) = dialog_buttons(ui, crate::tr!("settings-save"), None, !title.trim().is_empty(), accent);
+                        if ok {
+                            self.own_rename(id, title.trim());
+                        }
+                        done |= ok || cancel;
                     }
                     Dialog::EditPlaylist { id, title, description, privacy, thumbs, cover } => {
                         let picked = {

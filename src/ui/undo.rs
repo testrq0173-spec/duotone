@@ -61,7 +61,7 @@ impl App {
         if let Req::RemoveFromPlaylist { playlist_id, items } = &req {
             self.lists.edits.remove(playlist_id, items);
         }
-        self.backend.request(req);
+        self.send(req);
     }
 
     /// The same, waited for: the app closing, or signing out or switching channel,
@@ -70,7 +70,7 @@ impl App {
         if self.undo.is_some() {
             self.toast = None;
         }
-        if let Some(req) = self.take_undo_request() {
+        if let Some(req) = self.take_undo_request().and_then(|r| self.done_here(r)) {
             self.backend.request_now(req);
         }
     }
@@ -89,7 +89,7 @@ impl App {
         if !self.rating_settings.unlike_notices || self.mini.busy() {
             self.set_liked(&tracks, false);
             self.confirm_unliked(&targets);
-            self.backend.request(send);
+            self.send(send);
             return;
         }
         let liked = tracks.iter().filter(|t| self.liked.contains(&t.id)).map(|t| t.id.clone()).collect();
@@ -136,7 +136,7 @@ impl App {
         }
         self.confirm_unliked(&rest);
         let versions = UnlikeVersions { keep: keep.into_iter().collect(), ..Default::default() };
-        self.backend.request(Req::LikeMany { video_ids: rest, like: false, versions });
+        self.send(Req::LikeMany { video_ids: rest, like: false, versions });
     }
 
     /// Gone from here at once, and from YouTube Music once the Undo is: it can't bring

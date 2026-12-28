@@ -16,10 +16,7 @@ status-not-added-duplicates =
     }
 status-playlist-deleted = Lista de reprodução eliminada
 status-added-liked = Adicionado às músicas de que gosto
-status-sign-in-like = Entre para marcar «Gosto»
 status-sign-in-rate = Entre para avaliar faixas
-status-sign-in-edit = Entre para editar listas de reprodução
-status-sign-in-create = Entre para criar listas de reprodução
 status-sign-in-save = Entre para guardar na biblioteca
 status-sign-in-subscribe = Entre para se inscrever
 status-sign-in-upload = Entre para enviar músicas
