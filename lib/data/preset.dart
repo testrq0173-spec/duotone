@@ -427,7 +427,7 @@ List<Preset> _all = const [];
 List<Preset> get themes => _all;
 final _plain = Preset(const {
   'id': 'ytm-rs',
-  'name': 'ytm-rs',
+  'name': 'Duotone',
   'accent': 'cover',
   'background': {'mode': 'kawarp', 'np_dim': 0.85},
 });

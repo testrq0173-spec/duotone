@@ -957,7 +957,7 @@ class _ThemeCard extends StatelessWidget {
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
             Text(
-              tr('extra-theme-author', {'name': preset.creators.isEmpty ? 'ytm-rs' : preset.creators.join(', ')}),
+              tr('extra-theme-author', {'name': preset.creators.isEmpty ? 'Duotone' : preset.creators.join(', ')}),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12, color: g.faint),
@@ -1140,10 +1140,10 @@ List<SettingGroup> _about(BuildContext context) => [
       onTap: () => SharePlus.instance.share(ShareParams(text: loadLog.isEmpty ? '-' : loadLog.join('\n'))),
     ),
     SettingRow(
-      'ytm-rs',
-      about: 'github.com/grapedjuice/ytm-rs',
+      'GitHub',
+      about: 'github.com/testrq0173-spec/duotone',
       control: const Icon(Lucide.chevronRight, size: 16),
-      onTap: () => launchUrl(Uri.parse('https://github.com/grapedjuice/ytm-rs'), mode: LaunchMode.externalApplication),
+      onTap: () => launchUrl(Uri.parse('https://github.com/testrq0173-spec/duotone'), mode: LaunchMode.externalApplication),
     ),
     SettingRow(tr('settings-lyrics'), about: 'Unison (Better Lyrics) • LRCLIB • YouTube Music'),
     SettingRow(tr('settings-themes'), about: tr('settings-about-themes-credit')),
