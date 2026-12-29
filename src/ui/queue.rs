@@ -135,6 +135,8 @@ pub struct Queue {
     pub hide_explicit: bool,
     /// Smart shuffle's songs mixed in since shuffle went on (see `mix_in`).
     mixed: std::collections::HashSet<String>,
+    /// Radio's songs, which joined by themselves and not by the listener's hand.
+    auto: std::collections::HashSet<String>,
     /// Playback can start on the audio thread just before the UI skips to another song.
     pending_plays: BTreeMap<u64, String>,
     played: HashSet<String>,
@@ -168,7 +170,7 @@ const SAVED_AFTER: usize = 150;
 
 impl Queue {
     pub fn new(repeat: Repeat) -> Self {
-        Self { entries: Vec::new(), elsewhere: Default::default(), index: None, repeat, unshuffled: None, fill: None, hide_explicit: false, mixed: Default::default(), pending_plays: Default::default(), played: Default::default() }
+        Self { entries: Vec::new(), elsewhere: Default::default(), index: None, repeat, unshuffled: None, fill: None, hide_explicit: false, mixed: Default::default(), auto: Default::default(), pending_plays: Default::default(), played: Default::default() }
     }
 
     pub fn shuffled(&self) -> bool {
@@ -179,6 +181,7 @@ impl Queue {
     pub fn clear_shuffle(&mut self) {
         self.unshuffled = None;
         self.mixed.clear();
+        self.auto.clear();
     }
 
     pub fn current(&self) -> Option<&Track> {
@@ -231,6 +234,7 @@ impl Queue {
         self.elsewhere.clear();
         self.unshuffled = None;
         self.mixed.clear();
+        self.auto.clear();
         true
     }
 
@@ -256,6 +260,7 @@ impl Queue {
         self.elsewhere.clear();
         self.unshuffled = None;
         self.mixed.clear();
+        self.auto.clear();
         self.fill = None;
         Some(track)
     }
@@ -269,6 +274,7 @@ impl Queue {
         if played {
             self.unshuffled = Some(order);
             self.mixed.clear();
+        self.auto.clear();
         }
         played
     }
@@ -284,6 +290,7 @@ impl Queue {
         self.fill = None;
         self.unshuffled = unshuffled;
         self.mixed.clear();
+        self.auto.clear();
         self.drop_explicit();
     }
 
@@ -392,6 +399,7 @@ impl Queue {
         }
         self.unshuffled = Some(self.entries.iter().map(|e| e.track.id.clone()).collect());
         self.mixed.clear();
+        self.auto.clear();
         let cur = self.index.filter(|&i| i < self.entries.len());
         if let Some(c) = cur {
             self.entries[..=c].rotate_right(1);
@@ -535,6 +543,7 @@ impl Queue {
         let waiting = self.fill.as_ref().is_some_and(|f| f.ran_out);
         (self.entries, self.elsewhere, self.index, self.fill, self.unshuffled) = (s.entries, s.elsewhere, s.index, s.fill, s.unshuffled);
         self.mixed.clear();
+        self.auto.clear();
         for (tracks, more) in s.pages {
             let Some(f) = &self.fill else { break };
             let (id, load) = (f.id.clone(), f.load);
@@ -588,6 +597,7 @@ impl Queue {
             return false;
         }
         let t = self.entries.remove(from);
+        self.auto.remove(&t.track.id);
         let to = if gap > from { gap - 1 } else { gap };
         self.entries.insert(to, t);
         self.index = self.index.map(|i| match i {
@@ -655,8 +665,27 @@ impl Queue {
         let was_at_end = self.at_end();
         let added: Vec<Track> = tracks.into_iter().filter(|t| t.id != seed && !have.contains(&t.id) && !(self.hide_explicit && t.explicit)).collect();
         self.elsewhere.extend(added.iter().map(|t| t.id.clone()));
+        self.auto.extend(added.iter().map(|t| t.id.clone()));
         self.entries.extend(added.into_iter().map(Entry::from));
         was_at_end
+    }
+
+    /// Whether radio's songs are still to come, past the next one, in an order of its own.
+    pub fn has_auto(&self) -> bool {
+        self.unshuffled.is_none() && self.index.is_some_and(|i| self.entries.iter().skip(i + 2).any(|e| self.auto.contains(&e.track.id)))
+    }
+
+    /// `tracks` in place of radio's songs still to come. The next song stays, as it may be
+    /// loaded already, and so does what the listener put there.
+    pub fn renew(&mut self, seed: &str, tracks: Vec<Track>) {
+        let Some(cur) = self.index else { return };
+        let auto = std::mem::take(&mut self.auto);
+        let mut i = 0;
+        self.entries.retain(|e| {
+            i += 1;
+            i <= cur + 2 || e.jam.is_some() || !auto.contains(&e.track.id)
+        });
+        self.add_radio(seed, tracks);
     }
 
     /// The next page of the playlist the queue fills from (`id`, `load`) joins it; `more`:
@@ -754,6 +783,22 @@ mod tests {
         assert!(!pauses_in(Some(&a), Some(&a), true));
         assert!(!pauses_in(Some(&b), Some(&a), false));
         assert!(!pauses_in(Some(&a), None, false));
+    }
+
+    #[test]
+    fn renewed_songs_take_radios_place_and_no_one_elses() {
+        let t = |id: &str| Track { id: id.into(), ..Track::default() };
+        let mut q = Queue::new(Repeat::Off);
+        q.replace(vec![t("a")], 0, None);
+        q.add_radio("a", (0..4).map(|i| t(&format!("r{i}"))).collect());
+        q.enqueue(t("mine"));
+        assert!(q.has_auto());
+        q.renew("a", vec![t("x1"), t("r0"), t("x2")]);
+        assert_eq!(q.entries.iter().map(|e| e.track.id.as_str()).collect::<Vec<_>>(), ["a", "r0", "mine", "x1", "x2"]);
+        assert!(q.has_auto());
+        // A list played from is the listener's, all of it.
+        q.replace(vec![t("a"), t("b"), t("c")], 0, None);
+        assert!(!q.has_auto());
     }
 
     #[test]

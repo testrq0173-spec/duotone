@@ -8,7 +8,7 @@
 #define AppName "Duotone"
 ; A nightly build passes its own: iscc /DAppVersion=0.2.34-nightly.20261110
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.3.0"
 #endif
 #define AppExe "Duotone.exe"
 #ifdef Arm64

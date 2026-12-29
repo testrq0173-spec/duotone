@@ -60,6 +60,7 @@ mod shader;
 mod shared;
 mod sponsorblock;
 mod stream;
+mod taste;
 mod theme;
 mod transfer;
 mod translate;

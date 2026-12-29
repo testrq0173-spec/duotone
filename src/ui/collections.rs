@@ -213,6 +213,9 @@ impl App {
             }
         }
         self.lists.set_liked(tracks, like);
+        if let [t] = tracks {
+            self.liked_now(t, like);
+        }
         // The rows moved: picks are by row number.
         if self.page_list() == Some(LIKED_MUSIC) {
             self.selection.clear();

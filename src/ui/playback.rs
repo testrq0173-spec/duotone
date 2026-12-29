@@ -292,7 +292,27 @@ impl App {
     fn ask_radio(&mut self, seed: Track, mix: Option<String>) {
         self.radio_asks += 1;
         self.radio_pending = Some(self.radio_asks);
-        self.backend.request(Req::Radio { song_of: self.song_of(&seed), seed: seed.id, smart: false, mix, ask: self.radio_asks });
+        // Autoplay goes with what went well before too; a radio someone starts is its song's.
+        let also = self.enjoyed.iter().rev().filter(|t| t.id != seed.id).take(2).map(|t| t.id.clone()).collect();
+        self.backend.request(Req::Radio { song_of: self.song_of(&seed), seed: seed.id, smart: false, mix, ask: self.radio_asks, also });
+    }
+
+    /// The listener showed what they like or don't: radio's songs still to come make way
+    /// for ones that go with it.
+    pub(super) fn retune(&mut self) {
+        if !self.autoplay || self.connect.away() || self.jam.guest() || self.radio_pending.is_some() || !self.queue.has_auto() {
+            return;
+        }
+        // From the last song that went well, or the one the queue began with, not from one
+        // that was just skipped.
+        let seed = if self.skips_in_row > 0 {
+            self.enjoyed.iter().rev().find(|t| self.queue.entries.iter().any(|e| e.track.id == t.id)).or(self.queue.entries.first().map(|e| &e.track))
+        } else {
+            self.current()
+        };
+        let Some(seed) = seed.cloned() else { return };
+        self.ask_radio(seed, None);
+        self.retuning = Some(self.radio_asks);
     }
 
     /// Play `tracks` shuffled, with shuffle on; `fill` as for `play_list_filling`.
@@ -320,7 +340,7 @@ impl App {
         }
         let Some(t) = self.current().cloned() else { return };
         self.smart_seed = Some(t.id.clone());
-        self.backend.request(Req::Radio { song_of: self.song_of(&t), seed: t.id, smart: true, mix: None, ask: 0 });
+        self.backend.request(Req::Radio { song_of: self.song_of(&t), seed: t.id, smart: true, mix: None, ask: 0, also: Vec::new() });
     }
 
     /// The queue was replaced (`played`): its song starts.
@@ -329,6 +349,9 @@ impl App {
             return;
         }
         super::jam::queue_replaced(self);
+        self.went_on(None, false);
+        self.enjoyed.clear();
+        self.skips_in_row = 0;
         self.drop_pending_play();
         self.picked = true;
         self.recoveries = 0;
@@ -692,6 +715,9 @@ impl App {
         let kept = matches!(start, Start::Kept);
         let swap = (std::mem::take(&mut self.resume_as_song) && !kept) || matches!(start, Start::Swap);
         let picked = std::mem::take(&mut self.picked) && std::env::var_os("YTM_SMOKE").is_none();
+        if at.is_zero() && report {
+            self.went_on(None, false);
+        }
         self.note_where_left();
         // Noted again once it's playing: one that fails to start has got nowhere.
         self.left_from = None;
@@ -954,6 +980,8 @@ impl App {
         self.queue.started();
         self.queue.expect_playback(generation);
         self.queue.confirm_playback(generation);
+        // The one before played to its end.
+        self.went_on(Some(1.0), false);
         self.left_at_end();
         self.left_from = self.current().map(|t| t.id.clone());
         self.generation = generation;
@@ -1132,7 +1160,11 @@ impl App {
         if self.jam.guest() {
             return jam::request(self, crate::jam::Cmd::Skip);
         }
+        let heard = self.hearing.clone();
+        self.went_on(None, true);
         if !self.queue.advance() {
+            // It's still the one playing.
+            self.hearing = heard.filter(|_| self.playing());
             return;
         }
         let ending = self.handoff;

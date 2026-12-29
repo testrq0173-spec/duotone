@@ -1,4 +1,3 @@
-- History without signing in: Library > History shows what you played on this PC
-- Fewer songs that won't play: when YouTube Music refuses one at random, it's asked again
-- Without a connection the song waits and tries again, instead of the queue running on
-- Home loads again by itself when it failed
+- Home is made for you, without signing in: quick picks, playlists, artists and albums around what you play and like
+- The queue follows your taste: songs you play through and like bring more like them, and after two skips in a row it changes course
+- What you like is learnt and kept on this PC only

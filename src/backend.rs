@@ -32,6 +32,8 @@ pub struct UnlikeVersions {
 pub enum Req {
     /// Home feed, optionally filtered by a mood chip's params.
     Home(Option<String>),
+    /// Home signed out, for this listener: their taste, and what they played lately.
+    HomeFor(Box<crate::taste::View>, Vec<Track>),
     HomeMore(String),
     MoreQuickPicks(String),
     Explore(Vec<String>),
@@ -97,7 +99,8 @@ pub enum Req {
     /// track, when it's a music video to play as its song: the song's radio is asked for.
     /// `mix`: a list's own mix to take the radio from instead of the seed's (see `ytm::radio`).
     /// `ask`: which ask it is, given back with the answer (`Resp::Radio`, `RadioFailed`).
-    Radio { seed: String, song_of: Option<Track>, smart: bool, mix: Option<String>, ask: u64 },
+    /// `also`: other songs whose radios are wanted besides.
+    Radio { seed: String, song_of: Option<Track>, smart: bool, mix: Option<String>, ask: u64, also: Vec<String> },
     /// A song's first page of comments (now playing's Comments panel).
     Comments { video_id: String },
     /// Related songs, playlists, and artists for a song (now playing's Related panel).
@@ -169,7 +172,7 @@ pub enum Req {
 impl Req {
     fn name(&self) -> &'static str {
         match self {
-            Req::Home(_) | Req::HomeMore(_) => crate::tr!("settings-home"),
+            Req::Home(_) | Req::HomeFor(..) | Req::HomeMore(_) => crate::tr!("settings-home"),
             Req::MoreQuickPicks(_) => crate::tr!("nav-quick-picks"),
             Req::Explore(_) => crate::tr!("nav-explore"),
             Req::Mood(_) => crate::tr!("nav-mood-genres"),
@@ -566,8 +569,9 @@ pub enum Resp {
     /// `None`: there's no cover to take colours from (the song has none, or it couldn't
     /// be fetched).
     Art { key: String, art: Option<Art> },
-    /// `ask`: the request's (`Req::Radio`).
-    Radio { seed: String, tracks: Vec<Track>, smart: bool, ask: u64 },
+    /// `ask`: the request's (`Req::Radio`). `also`: the other radios it asked for; `mix`:
+    /// `tracks` are the list's own mix.
+    Radio { seed: String, tracks: Vec<Track>, smart: bool, ask: u64, also: Vec<Vec<Track>>, mix: bool },
     /// The radio asked for as `ask` (not a smart shuffle's) failed, or its answer was
     /// dropped: sent after the error, so autoplay may ask again.
     RadioFailed { ask: u64 },
@@ -1516,6 +1520,7 @@ impl Backend {
         let res: anyhow::Result<Option<Resp>> = async {
             Ok(Some(match req {
                 Req::Home(params) => Resp::Home(ytm::home(api, params.as_deref(), me).await?),
+                Req::HomeFor(view, recent) => Resp::Home(self.home_for(&view, &recent).await?),
                 Req::HomeMore(token) => Resp::HomeMore(ytm::home_more(api, &token, me).await?),
                 Req::MoreQuickPicks(seed) => {
                     let tracks = ytm::radio(api, &seed, None, me, 0).await?;
@@ -1665,25 +1670,28 @@ impl Backend {
                     });
                     Resp::Art { key, art }
                 }
-                Req::Radio { seed, song_of, smart, mix, ask } => {
+                Req::Radio { seed, song_of, smart, mix, ask, also } => {
                     // A music video's radio is music videos; its song's is songs, as from the
                     // song itself. The lookup is shared with its play's (one per video).
                     let song = self.song_version(&seed, song_of.as_ref(), PREFETCH_SONG_WAIT).await;
                     let from = song.as_ref().map_or(&seed, |s| &s.id);
                     // A list's mix it won't make (a private playlist signed out): the song's radio.
-                    let mut tracks = match mix.as_deref() {
+                    let tracks = match mix.as_deref() {
                         Some(mix) => self.radio(from, Some(mix), me).await.unwrap_or_else(|e| {
                             log::info!("mix {mix}: {e:#}; playing {from}'s radio");
                             Vec::new()
                         }),
                         None => Vec::new(),
                     };
-                    let made = mix.as_ref().filter(|_| !tracks.is_empty());
-                    log::info!("radio for {from}{}: {} songs", made.map(|m| format!(" from {m}")).unwrap_or_default(), tracks.len());
-                    if tracks.is_empty() {
-                        tracks = self.radio(from, None, me).await?;
+                    if let Some(mix) = mix.filter(|_| !tracks.is_empty()) {
+                        log::info!("radio for {from} from {mix}: {} songs", tracks.len());
+                        return Ok(Some(Resp::Radio { seed, tracks, smart, ask, also: Vec::new(), mix: true }));
                     }
-                    Resp::Radio { seed, tracks, smart, ask }
+                    let others = futures_util::future::join_all(also.iter().map(|id| self.radio(id, None, me)));
+                    let (own, others) = tokio::join!(self.radio(from, None, me), others);
+                    let (tracks, also) = (own?, others.into_iter().filter_map(Result::ok).collect::<Vec<_>>());
+                    log::info!("radio for {from}: {} songs, and {} more radios", tracks.len(), also.len());
+                    Resp::Radio { seed, tracks, smart, ask, also, mix: false }
                 }
                 Req::Link { link, to } => {
                     let found = match self.follow(&link, to, me).await {
@@ -1959,6 +1967,29 @@ impl Backend {
                 false => (!quiet).then(|| Resp::Error(crate::tr!("backend-error", operation = what, error = e.to_string()))),
             }
         })
+    }
+
+    /// Home signed out, with rows for this listener before the ones everyone gets, those in
+    /// the order of their taste.
+    async fn home_for(&self, view: &crate::taste::View, recent: &[Track]) -> anyhow::Result<ytm::HomePage> {
+        let api = &*self.api;
+        let seeds = view.seeds(4);
+        let near = futures_util::future::join_all(seeds.iter().map(|t| ytm::related(api, &t.id, false)));
+        let radios = futures_util::future::join_all(seeds.iter().take(2).map(|t| ytm::radio(api, &t.id, None, false, 50)));
+        let pages = futures_util::future::join_all(seeds.iter().take(2).filter_map(|t| t.artists.first()?.id.as_deref()).map(|id| ytm::artist(api, id, false)));
+        let (home, near, radios, pages) = tokio::join!(ytm::home(api, None, false), near, radios, pages);
+        let kept = |e: &anyhow::Error| log::info!("home for you: {e:#}");
+        // By seed: one without its page keeps its place.
+        let near: Vec<_> = near.into_iter().map(|r| r.inspect_err(kept).unwrap_or_default()).collect();
+        let radios: Vec<_> = radios.into_iter().filter_map(|r| r.inspect_err(kept).ok()).collect();
+        // YouTube Music's own playlists with these artists, before anyone's.
+        let official = |c: &Card| matches!(&c.target, Target::Playlist(id) if id.trim_start_matches("VL").starts_with("RDCLAK"));
+        let playlists = pages.into_iter().filter_map(|r| r.inspect_err(kept).ok()).map(|p| p.playlists.into_iter().filter(official).collect()).collect();
+        let mut home = home?;
+        let mine = crate::taste::for_you(view, crate::taste::Found { seeds, near, radios, playlists }, recent);
+        log::info!("home for you: {} rows, and {} for everyone", mine.len(), home.shelves.len());
+        home.shelves = mine.into_iter().chain(view.order(std::mem::take(&mut home.shelves))).collect();
+        Ok(home)
     }
 
     /// Explore: the charts, new albums by charting artists or the listener's own, and

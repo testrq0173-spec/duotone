@@ -499,12 +499,13 @@ impl App {
                     }
                 }
             }
-            Resp::Radio { seed, tracks, smart: false, ask } => {
+            Resp::Radio { seed, tracks, smart: false, ask, also, mix } => {
                 // A radio asked for since (`start_radio`) replaced this one.
                 if self.radio_pending != Some(ask) {
                     return;
                 }
                 self.radio_pending = None;
+                let retuned = self.retuning.take() == Some(ask);
                 // Autoplay's, and it was turned off meanwhile (#648).
                 if !self.autoplay && self.radio_top_up == Some(ask) {
                     return;
@@ -512,6 +513,23 @@ impl App {
                 // For a queue since replaced: the one playing now gets its own.
                 if !self.queue.entries.iter().any(|e| e.track.id == seed) {
                     self.top_up();
+                    return;
+                }
+                // A list's own mix is as its maker meant it; the rest is in the order of the
+                // listener's taste, and not much at a time, so what follows can go by it too.
+                let tracks = if mix {
+                    tracks
+                } else {
+                    let i = self.queue.index.unwrap_or(0);
+                    let auto_goes = |n: usize| retuned && n > i + 1;
+                    let without = self.queue.entries.iter().enumerate().filter(|(n, _)| !auto_goes(*n)).map(|(_, e)| e.track.id.clone()).collect();
+                    let lists: Vec<_> = std::iter::once(tracks).chain(also).collect();
+                    self.taste.view(self.shared.likes()).rank(&lists, &without, 25)
+                };
+                if retuned {
+                    if tracks.len() >= 5 && self.queue.has_auto() {
+                        self.queue.renew(&seed, tracks);
+                    }
                     return;
                 }
                 let had = self.queue.entries.len();

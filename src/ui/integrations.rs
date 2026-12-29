@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::backend;
+use crate::model::Track;
 
 use super::{App, dev_var, notes, updatable};
 
@@ -199,6 +200,50 @@ impl App {
         }
     }
 
+    /// How the song before went. `part`: how much of it was heard, if not by where it is
+    /// now; `skipped`: the listener pressed Next.
+    pub(super) fn went_on(&mut self, part: Option<f64>, skipped: bool) {
+        let Some(t) = self.hearing.take() else { return };
+        let length = match self.audio.status.duration_ms.load(Ordering::Relaxed) {
+            0 => t.duration.map_or(0, |d| u64::from(d) * 1000),
+            ms => ms,
+        };
+        if length == 0 {
+            return;
+        }
+        let part = part.unwrap_or_else(|| self.audio.status.position().as_millis() as f64 / length as f64);
+        self.taste.heard(&t, part, skipped);
+        if part >= 0.7 {
+            self.skips_in_row = 0;
+            self.enjoy(t);
+        } else if skipped && part < 0.35 {
+            self.enjoyed.retain(|e| e.id != t.id);
+            self.skips_in_row += 1;
+            // One may be chance. After the second, what's to come is thought over.
+            if self.skips_in_row.is_multiple_of(2) {
+                self.retune();
+            }
+        }
+    }
+
+    fn enjoy(&mut self, t: Track) {
+        self.enjoyed.retain(|e| e.id != t.id);
+        self.enjoyed.push(t);
+        if self.enjoyed.len() > 5 {
+            self.enjoyed.remove(0);
+        }
+    }
+
+    /// `t` was liked, or no more: more like it, if it's playing.
+    pub(super) fn liked_now(&mut self, t: &Track, on: bool) {
+        self.taste.likes_changed();
+        if on && (self.current_id() == Some(t.id.as_str()) || self.playing_id() == Some(t.id.as_str())) {
+            self.skips_in_row = 0;
+            self.enjoy(t.clone());
+            self.retune();
+        }
+    }
+
     /// What plays here goes in this computer's own history once it's really playing.
     pub(super) fn note_play(&mut self) {
         if self.noted == self.generation || self.buffering || self.connect.away() || !self.playing() || !self.audio.status.started(self.generation) {
@@ -206,7 +251,12 @@ impl App {
         }
         let Some(t) = self.heard_song().cloned() else { return };
         self.noted = self.generation;
+        self.hearing = Some(t.clone());
         self.plays.add(&t);
+        // Enough was learnt while Home was on screen: it's made anew.
+        if self.page == super::Page::Home && !self.logged_in && !self.home_mood && !self.home_loading && self.taste.version >= self.home_taste + 3 {
+            self.request_home(None);
+        }
         if !self.logged_in && self.history.is_some() {
             self.history = Some(self.plays.tracks().to_vec());
         }

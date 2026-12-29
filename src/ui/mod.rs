@@ -437,6 +437,18 @@ impl Selection {
     }
 }
 
+/// What to ask for Home: signed out, and with something known of the listener, one of
+/// their own. Signed in, YouTube Music makes it.
+fn home_req(params: Option<String>, logged_in: bool, taste: &crate::taste::Taste, likes: impl FnOnce() -> Vec<Track>, plays: &crate::plays::Plays) -> Req {
+    if params.is_none() && !logged_in {
+        let view = taste.view(likes());
+        if !view.seeds(1).is_empty() {
+            return Req::HomeFor(Box::new(view), plays.tracks().iter().take(20).cloned().collect());
+        }
+    }
+    Req::Home(params)
+}
+
 pub struct HomeState {
     pub chips: Vec<Chip>,
     pub shelves: Vec<Shelf>,
@@ -938,6 +950,16 @@ pub struct App {
     /// Duotone's own liked songs and playlists, and the likes among them the hearts show.
     shared: crate::shared::Shared,
     plays: crate::plays::Plays,
+    taste: crate::taste::Taste,
+    /// The taste (its version) Home was last asked for with.
+    home_taste: u64,
+    /// The song heard now, until it's known how it went.
+    hearing: Option<Track>,
+    /// Heard well in this queue, the latest last: what comes next is to go with these too.
+    enjoyed: Vec<Track>,
+    skips_in_row: u32,
+    /// The radio asked for (its ask) to renew what's still to come.
+    retuning: Option<u64>,
     /// The play (its generation) last put in `plays`.
     noted: u64,
     /// Where in the song the last play was to start.
@@ -1110,8 +1132,10 @@ impl App {
         let show_podcasts = get("podcasts").is_some_and(|v| v == "1");
         let show_comments = get("comments").is_some_and(|v| v == "1");
         crate::ytm::set_podcasts(show_podcasts);
+        let plays = crate::plays::Plays::load(backend.data_dir());
+        let taste = crate::taste::Taste::load(backend.data_dir(), plays.tracks());
         // Load 1, which Home waits for (`home_load`).
-        backend.request_load(Req::Home(None), 1);
+        backend.request_load(home_req(None, logged_in, &taste, || crate::shared::Shared::load(backend.data_dir()).likes(), &plays), 1);
         let start_choice = start_choice(&get("start_page").unwrap_or_default());
         let start = start_page(&start_choice, logged_in, show_podcasts);
         // Opening on the Library asks for it below, as visiting the page does.
@@ -1128,7 +1152,6 @@ impl App {
             crate::transfer::Transfer::new(backend.data_dir(), Arc::new(move || b.wake()))
         };
         let hotkeys = hotkeys::State::new(backend.data_dir());
-        let plays = crate::plays::Plays::load(backend.data_dir());
         let shared = crate::shared::Shared::load(backend.data_dir());
         let mut app = Self {
             backend,
@@ -1465,6 +1488,12 @@ impl App {
             jam: Default::default(),
             shared,
             plays,
+            taste,
+            home_taste: 0,
+            hearing: None,
+            enjoyed: Vec::new(),
+            skips_in_row: 0,
+            retuning: None,
             noted: 0,
             start_at: Duration::ZERO,
             play_again: None,
@@ -1805,7 +1834,8 @@ impl App {
     /// Ask for Home (`params`: a mood chip's): Home waits for this one now.
     pub(super) fn request_home(&mut self, params: Option<String>) {
         self.home_load = self.next_load();
-        self.backend.request_load(Req::Home(params), self.home_load);
+        self.home_taste = self.taste.version;
+        self.backend.request_load(home_req(params, self.logged_in, &self.taste, || self.shared.likes(), &self.plays), self.home_load);
     }
 
     /// The Show all open on the search page shown.
