@@ -41,6 +41,9 @@ class Library extends ChangeNotifier {
   /// Told what was changed here, for the other devices.
   void Function(Map<String, dynamic> changes)? onNews;
 
+  /// Told of a song liked or unliked here.
+  void Function(Track t, bool on)? onLike;
+
   List<Track> get liked => List.unmodifiable(_liked);
   List<Track> get recent => List.unmodifiable(_recent);
   List<OwnPlaylist> get playlists => List.unmodifiable(_playlists);
@@ -50,8 +53,10 @@ class Library extends ChangeNotifier {
   bool isLiked(Track t) => _likes[t.id]?.track != null;
 
   void toggleLike(Track t) {
-    _likes[t.id] = Mark(_now(), isLiked(t) ? null : t);
+    final on = !isLiked(t);
+    _likes[t.id] = Mark(_now(), on ? t : null);
     _changed(likes: [t.id]);
+    onLike?.call(t, on);
   }
 
   bool isSaved(Collection c) => _saved.contains(c);

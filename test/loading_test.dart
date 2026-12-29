@@ -155,6 +155,7 @@ void main() {
     expect(api.lastHome(), isNull);
     tube.first['browse'] = () async => http.Response('', 403);
     final feed = await api.home();
+    await api.keepHome(feed);
     expect(tube.asked, ['home', 'browse', 'browse']);
     expect(feed.shelves.single.collections.single.title, 'An album');
     final later = MusicApi(client: tube.client, prefs: prefs);

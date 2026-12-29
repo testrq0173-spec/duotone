@@ -16,6 +16,7 @@ import '../data/models.dart';
 import '../data/music_api.dart';
 import '../data/settings.dart';
 import '../data/sponsorblock.dart';
+import '../data/taste.dart';
 import '../data/words.dart';
 import 'cast.dart';
 import 'play_queue.dart';
@@ -26,7 +27,8 @@ import 'play_queue.dart';
 /// A song's address is looked up when its turn comes, as it only works for a few hours;
 /// the next song's is looked up ahead so skipping is quick.
 class Player extends BaseAudioHandler with ChangeNotifier {
-  Player(this._api, this._settings, this._downloads, this._sponsor, this._prefs, {this.onPlayed}) {
+  Player(this._api, this._settings, this._downloads, this._sponsor, this._prefs, {this.onPlayed, Taste? taste})
+    : _taste = taste ?? Taste(_prefs) {
     _restore();
     _settings.addListener(_applySettings);
     _applySettings();
@@ -41,6 +43,14 @@ class Player extends BaseAudioHandler with ChangeNotifier {
 
   /// A song started playing.
   final void Function(Track)? onPlayed;
+  final Taste _taste;
+
+  /// The song heard now, until it's known how it went.
+  Track? _hearing;
+
+  /// Heard well in this queue, the latest last: what comes next is to go with these too.
+  final _enjoyed = <Track>[];
+  int _skipsInRow = 0;
 
   /// The song heard, and once it's needed a second one for the song after it.
   late _Deck _deck = _newDeck();
@@ -625,6 +635,9 @@ class Player extends BaseAudioHandler with ChangeNotifier {
   Future<void> playAll(List<Track> tracks, {int start = 0, bool shuffle = false}) {
     if (tracks.isEmpty) return Future.value();
     if (_guest?.call({'k': 'next', 'track': tracks[start]}) ?? false) return Future.value();
+    _wentOn();
+    _enjoyed.clear();
+    _skipsInRow = 0;
     _queue.replace(shuffle ? ([...tracks]..shuffle()) : tracks, start);
     _failedInRow = 0;
     return _start();
@@ -744,6 +757,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
       onAwayStart(at);
       return _broadcast();
     }
+    if (at == Duration.zero) _wentOn();
     final turn = ++_turn;
     _loading = true;
     _wanted = play;
@@ -787,6 +801,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
       if (_cast != null) unawaited(_castSong().catchError((Object e) => debugPrint('cast: $e')));
       mediaItem.add(_item(track, _audio.duration));
       _broadcast();
+      _hearing = track;
       if (at < const Duration(seconds: 1) || track.episode) onPlayed?.call(track);
       _prefetchNext();
       _remember();
@@ -875,12 +890,80 @@ class Player extends BaseAudioHandler with ChangeNotifier {
   bool get _mayFindMore =>
       _settings.autoplay && _guest == null && current?.episode != true && _queue.isLast && _queue.repeat == Repeat.off;
 
+  /// How the song before went. [skipped]: the listener pressed Next.
+  void _wentOn({bool skipped = false}) {
+    final t = _hearing;
+    if (t == null) return;
+    _hearing = null;
+    final length = _audio.duration ?? t.duration;
+    if (length == null || length == Duration.zero) return;
+    final part = _audio.position.inMilliseconds / length.inMilliseconds;
+    _taste.heard(t, part, skipped: skipped);
+    if (part >= 0.7) {
+      _skipsInRow = 0;
+      _enjoyed
+        ..remove(t)
+        ..add(t);
+      if (_enjoyed.length > 5) _enjoyed.removeAt(0);
+    } else if (skipped && part < 0.35) {
+      _enjoyed.remove(t);
+      // One may be chance. After the second, what's to come is thought over.
+      _skipsInRow++;
+      if (_skipsInRow.isEven) unawaited(retune());
+    }
+  }
+
+  /// Songs to go on with after [track]: around it, and around what went well before it.
+  Future<List<Track>> _more(Track track) async {
+    final others = [
+      for (final t in _enjoyed.reversed)
+        if (t.id != track.id) t,
+    ].take(2);
+    final lists = await Future.wait([
+      _api.radio(track.id),
+      for (final t in others) _api.radio(t.id).catchError((Object _) => const <Track>[]),
+    ]);
+    return _taste.rank(lists, without: {for (final t in _queue.tracks) t.id});
+  }
+
+  /// The listener showed what they like or don't: the songs that joined by themselves make
+  /// way for ones that go with it.
+  Future<void> retune() async {
+    // From the last song that went well, or the one the queue began with, not from one
+    // that was just skipped.
+    final track = _skipsInRow > 0 ? _enjoyed.lastOrNull ?? _queue.tracks.firstOrNull : current;
+    if (track == null || !_settings.autoplay || _guest != null || _away != null) return;
+    if (_findingMore || !_queue.hasAuto) return;
+    _findingMore = true;
+    final before = current;
+    try {
+      final more = await _more(track);
+      if (more.length < 5 || !_queue.hasAuto || before == null || !_queue.tracks.contains(before)) return;
+      _queue.renew(more);
+      _queueChanged();
+    } catch (e) {
+      noteLoad('retune: $e');
+    } finally {
+      _findingMore = false;
+    }
+  }
+
+  /// [t] was liked: more like it, if it's playing.
+  void liked(Track t) {
+    if (t.id != current?.id) return;
+    _skipsInRow = 0;
+    _enjoyed
+      ..remove(t)
+      ..add(t);
+    unawaited(retune());
+  }
+
   Future<void> _findMore() async {
     final track = current;
     if (track == null || _findingMore) return;
     _findingMore = true;
     try {
-      final more = await _api.radio(track.id);
+      final more = await _more(track);
       if (_queue.tracks.contains(track)) {
         _queue.addNew(more);
         _queueChanged();
@@ -986,6 +1069,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
       next = _queue.following(ended: false);
     }
     if (next == null) return;
+    _wentOn(skipped: true);
     if (!_settings.crossfadeSkips || _fadeTime == Duration.zero) return jumpTo(next);
     _queue.jumpTo(next);
     _failedInRow = 0;

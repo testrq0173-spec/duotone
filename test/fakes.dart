@@ -16,6 +16,7 @@ import 'package:music_mobile/data/scrobble.dart';
 import 'package:music_mobile/data/settings.dart';
 import 'package:music_mobile/data/spotify.dart';
 import 'package:music_mobile/data/sponsorblock.dart';
+import 'package:music_mobile/data/taste.dart';
 import 'package:music_mobile/data/translate.dart';
 import 'package:music_mobile/data/update.dart';
 import 'package:music_mobile/data/words.dart';
@@ -37,6 +38,8 @@ class FakeApi extends MusicApi {
   final asked = <String>[];
   final failing = <String, Object>{};
   List<Track> more = [];
+  final radios = <String, List<Track>>{};
+  final near = <String, List<Shelf>>{};
   List<Shelf> shelves = [];
   int? size;
   bool hls = false;
@@ -64,7 +67,9 @@ class FakeApi extends MusicApi {
   }
 
   @override
-  Future<List<Track>> radio(String id) async => more;
+  Future<List<Track>> radio(String id) async => radios[id] ?? more;
+  @override
+  Future<List<Shelf>> related(String id) async => near[id] ?? const [];
   @override
   Future<HomeFeed> home([String? params]) async =>
       HomeFeed(const [HomeChip('Energize', 'e'), HomeChip('Workout', 'w'), HomeChip('Relax', 'r')], shelves);
@@ -132,7 +137,7 @@ class FakeTranslator extends Translator {
 
 /// The app's services around [made].
 Services services(
-  ({Player player, FakeApi api, Settings settings, Downloads downloads, FakeSponsor sponsor}) made,
+  ({Player player, FakeApi api, Settings settings, Downloads downloads, FakeSponsor sponsor, Taste taste}) made,
   SharedPreferences prefs,
   Library library, {
   LyricsApi? words,
@@ -140,6 +145,7 @@ Services services(
 }) => Services(
   api: made.api,
   library: library,
+  taste: made.taste,
   player: made.player,
   lyrics: words ?? FakeLyrics(),
   settings: made.settings,
@@ -153,7 +159,7 @@ Services services(
 );
 
 /// Everything the player needs, on what's in [prefs].
-Future<({Player player, FakeApi api, Settings settings, Downloads downloads, FakeSponsor sponsor})> makePlayer(
+Future<({Player player, FakeApi api, Settings settings, Downloads downloads, FakeSponsor sponsor, Taste taste})> makePlayer(
   SharedPreferences prefs, {
   FakeApi? api,
   void Function(Track)? onPlayed,
@@ -162,8 +168,9 @@ Future<({Player player, FakeApi api, Settings settings, Downloads downloads, Fak
   final settings = Settings(prefs);
   final downloads = Downloads(prefs, api, Directory('${Directory.systemTemp.path}/duotone_none'));
   final sponsor = FakeSponsor();
-  final player = Player(api, settings, downloads, sponsor, prefs, onPlayed: onPlayed);
-  return (player: player, api: api, settings: settings, downloads: downloads, sponsor: sponsor);
+  final taste = Taste(prefs);
+  final player = Player(api, settings, downloads, sponsor, prefs, onPlayed: onPlayed, taste: taste);
+  return (taste: taste, player: player, api: api, settings: settings, downloads: downloads, sponsor: sponsor);
 }
 
 /// The phone's audio, without sound: loads at once, unless told that an address fails.

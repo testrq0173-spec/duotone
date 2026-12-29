@@ -8,6 +8,9 @@ enum Repeat { off, all, one }
 class PlayQueue {
   List<Track> _tracks = [];
   int _index = -1;
+
+  /// The songs that joined by themselves, not by the listener's hand.
+  final _auto = Set<Track>.identity();
   Repeat repeat = Repeat.off;
 
   List<Track> get tracks => List.unmodifiable(_tracks);
@@ -17,6 +20,7 @@ class PlayQueue {
 
   void replace(List<Track> tracks, int start) {
     _tracks = [...tracks];
+    _auto.clear();
     _index = tracks.isEmpty ? -1 : start.clamp(0, tracks.length - 1);
   }
 
@@ -46,7 +50,21 @@ class PlayQueue {
         if (have.add(t.id)) t,
     ];
     _tracks.addAll(fresh);
+    _auto.addAll(fresh);
     return fresh.length;
+  }
+
+  /// Whether songs that joined by themselves are still to come, past the next one.
+  bool get hasAuto => _tracks.skip(_index + 2).any(_auto.contains);
+
+  /// [more] in place of the songs that joined by themselves and are still to come. The
+  /// next one stays, as it may be loaded already, and so does what the listener put there.
+  void renew(List<Track> more) {
+    if (_index < 0) return;
+    final from = min(_index + 2, _tracks.length);
+    final kept = _tracks.sublist(from).where((t) => !_auto.contains(t)).toList();
+    _tracks.replaceRange(from, _tracks.length, kept);
+    addNew(more);
   }
 
   /// Takes a song out. The one playing stays.
@@ -59,7 +77,9 @@ class PlayQueue {
   /// Moves a song to [to], its place once it's been taken out.
   void move(int from, int to) {
     if (from < 0 || from >= _tracks.length || to < 0 || to >= _tracks.length) return;
-    _tracks.insert(to, _tracks.removeAt(from));
+    final t = _tracks.removeAt(from);
+    _auto.remove(t);
+    _tracks.insert(to, t);
     if (from == _index) {
       _index = to;
     } else if (from < _index && to >= _index) {

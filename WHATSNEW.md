@@ -1,3 +1,3 @@
-- Fewer songs that "can't play": when YouTube Music refuses one, or the network changes, it's tried a few more times
-- Without a connection the song waits for you, instead of the queue running on
-- Home shows at once what it had last time, and loads again by itself when it failed
+- Home is made for you: quick picks, playlists, artists and albums around what you play and like
+- The queue follows your taste: songs you play through and like bring more like them, and after two skips in a row it changes course
+- What you like is learnt and kept on this phone only

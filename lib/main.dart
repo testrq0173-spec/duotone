@@ -16,6 +16,7 @@ import 'data/scrobble.dart';
 import 'data/settings.dart';
 import 'data/spotify.dart';
 import 'data/sponsorblock.dart';
+import 'data/taste.dart';
 import 'data/translate.dart';
 import 'data/update.dart';
 import 'data/words.dart';
@@ -35,6 +36,7 @@ Future<void> main() async {
   await useLanguage(languages.containsKey(settings.language) ? settings.language : closestLanguage(phone));
   final api = MusicApi(region: settings.region, prefs: prefs);
   final library = Library(prefs);
+  final taste = Taste(prefs, liked: () => library.liked, recent: library.recent);
   final folder = Directory('${(await getApplicationSupportDirectory()).path}/downloads');
   final downloads = Downloads(prefs, api, folder);
   final scrobbler = Scrobbler(prefs);
@@ -45,6 +47,7 @@ Future<void> main() async {
       downloads,
       SponsorBlock(),
       prefs,
+      taste: taste,
       onPlayed: (t) {
         library.played(t);
         scrobbler.started(t);
@@ -57,6 +60,10 @@ Future<void> main() async {
       androidNotificationIcon: 'drawable/ic_note',
     ),
   );
+  library.onLike = (t, on) {
+    taste.likesChanged();
+    if (on) player.liked(t);
+  };
   // Counts what's really heard, for what's sent to Last.fm and ListenBrainz.
   Timer.periodic(const Duration(seconds: 1), (_) {
     if (player.playing && !player.away) scrobbler.at(player.current, player.position, player.duration);
@@ -72,6 +79,7 @@ Future<void> main() async {
       services: Services(
         api: api,
         library: library,
+        taste: taste,
         player: player,
         lyrics: lyrics,
         settings: settings,

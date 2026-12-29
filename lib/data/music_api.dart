@@ -280,10 +280,22 @@ class MusicApi {
       shelves.addAll(parseShelves(page));
     }
     final feed = HomeFeed(chips, _allowed(shelves));
-    if (params == null && feed.shelves.isNotEmpty) {
-      await _prefs?.setString('home', jsonEncode({'for': _homeKey, 'feed': feed.toJson()}));
-    }
     return feed;
+  }
+
+  Future<void> keepHome(HomeFeed feed) async {
+    if (feed.shelves.isEmpty) return;
+    await _prefs?.setString('home', jsonEncode({'for': _homeKey, 'feed': feed.toJson()}));
+  }
+
+  /// A song's Related tab: songs like it, playlists, artists, and more from its artist.
+  Future<List<Shelf>> related(String id) async {
+    final watch = await _call('next', {'videoId': id});
+    final page = _all(
+      watch,
+      'browseEndpoint',
+    ).map((b) => b['browseId']).whereType<String>().where((b) => b.startsWith('MPTR')).firstOrNull;
+    return page == null ? const [] : this.page(PageLink(page));
   }
 
   List<Track> _songs(List<Track> t) => hideExplicit ? t.where((t) => !t.explicit).toList() : t;

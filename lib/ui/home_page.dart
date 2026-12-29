@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../data/for_you.dart';
 import '../data/models.dart';
 import '../data/music_api.dart';
+import '../data/taste.dart';
 import '../data/words.dart';
 import 'app.dart';
 import 'common.dart';
@@ -24,12 +26,31 @@ class _HomePageState extends State<HomePage> {
 
   bool _seen = false;
 
+  /// Goes off when enough was learnt of the listener since the page was made.
+  final _renewed = ValueNotifier(0);
+  late Taste _taste;
+  int _madeAt = 0;
+
+  void _learnt() {
+    if (_taste.version - _madeAt < 3) return;
+    _madeAt = _taste.version;
+    _renewed.value++;
+  }
+
+  @override
+  void dispose() {
+    _taste.removeListener(_learnt);
+    _renewed.dispose();
+    super.dispose();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_seen) return;
     _seen = true;
     _chips = Services.of(context).api.lastHome()?.chips ?? const [];
+    _taste = Services.of(context).taste..addListener(_learnt);
   }
 
   @override
@@ -62,9 +83,11 @@ class _HomePageState extends State<HomePage> {
               builder: (_) => Loaded<Shelf>(
                 key: ValueKey(_mood?.title),
                 last: _mood == null ? s.api.lastHome()?.shelves : null,
+                renewed: _mood == null ? _renewed : null,
                 load: () async {
                   final mood = _mood;
-                  final feed = await s.api.home(mood?.params);
+                  _madeAt = _taste.version;
+                  final feed = await (mood == null ? ForYou(s.api, _taste).home() : s.api.home(mood.params));
                   // The service has an empty page now and then; there's always something.
                   if (mood == null && feed.shelves.isEmpty) throw MusicException(tr('backend-unexpected-reply'));
                   if (mounted && mood == null && feed.chips.isNotEmpty) setState(() => _chips = feed.chips);

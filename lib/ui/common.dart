@@ -517,13 +517,16 @@ class _NameDialogState extends State<_NameDialog> {
 
 /// Shows what [load] brings, a way to try again when it fails, and [empty] for nothing.
 class Loaded<T> extends StatefulWidget {
-  const Loaded({super.key, required this.load, required this.builder, this.empty, this.last});
+  const Loaded({super.key, required this.load, required this.builder, this.empty, this.last, this.renewed});
   final Future<List<T>> Function() load;
   final Widget Function(BuildContext, List<T>) builder;
   final String? empty;
 
   /// What there was last time, shown until [load] is done.
   final List<T>? last;
+
+  /// Tells when to load again.
+  final Listenable? renewed;
 
   @override
   State<Loaded<T>> createState() => _LoadedState<T>();
@@ -547,12 +550,14 @@ class _LoadedState<T> extends State<Loaded<T>> with AutomaticKeepAliveClientMixi
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.renewed?.addListener(_load);
     unawaited(_load());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.renewed?.removeListener(_load);
     _soon?.cancel();
     super.dispose();
   }

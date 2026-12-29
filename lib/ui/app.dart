@@ -12,6 +12,7 @@ import '../data/music_api.dart';
 import '../data/preset.dart';
 import '../data/scrobble.dart';
 import '../data/settings.dart';
+import '../data/taste.dart';
 import '../data/translate.dart';
 import '../data/update.dart';
 import '../data/words.dart';
@@ -33,6 +34,7 @@ class Services {
   const Services({
     required this.api,
     required this.library,
+    required this.taste,
     required this.player,
     required this.lyrics,
     required this.settings,
@@ -46,6 +48,7 @@ class Services {
   });
   final MusicApi api;
   final Library library;
+  final Taste taste;
   final Player player;
   final LyricsApi lyrics;
   final Settings settings;
