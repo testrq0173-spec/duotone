@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../data/library.dart';
+import '../data/load_log.dart';
 import '../data/models.dart';
 import '../data/preset.dart';
 import '../data/words.dart';
@@ -515,53 +517,97 @@ class _NameDialogState extends State<_NameDialog> {
 
 /// Shows what [load] brings, a way to try again when it fails, and [empty] for nothing.
 class Loaded<T> extends StatefulWidget {
-  const Loaded({super.key, required this.load, required this.builder, this.empty});
+  const Loaded({super.key, required this.load, required this.builder, this.empty, this.last});
   final Future<List<T>> Function() load;
   final Widget Function(BuildContext, List<T>) builder;
   final String? empty;
+
+  /// What there was last time, shown until [load] is done.
+  final List<T>? last;
 
   @override
   State<Loaded<T>> createState() => _LoadedState<T>();
 }
 
-class _LoadedState<T> extends State<Loaded<T>> with AutomaticKeepAliveClientMixin {
+class _LoadedState<T> extends State<Loaded<T>> with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   // Another tab in front doesn't mean loading again on the way back.
   @override
   bool get wantKeepAlive => true;
 
-  late Future<List<T>> _data = widget.load();
+  late List<T>? _data = widget.last;
+  Object? _error;
+  bool _busy = false;
 
-  Future<void> _again() async {
-    final next = widget.load();
-    setState(() => _data = next);
-    await next.then((_) {}, onError: (_) {});
+  /// After a failure it's tried again by itself, less and less often.
+  Timer? _soon;
+  int _failed = 0;
+  static const _waits = [3, 8, 20, 45];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _soon?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _error != null) unawaited(_load());
+    // Nobody's looking.
+    if (state == AppLifecycleState.paused) _soon?.cancel();
+  }
+
+  Future<void> _load() async {
+    if (_busy) return;
+    _busy = true;
+    _soon?.cancel();
+    try {
+      final data = await widget.load();
+      if (!mounted) return;
+      _failed = 0;
+      setState(() {
+        _data = data;
+        _error = null;
+      });
+    } catch (e) {
+      noteLoad('page: $e');
+      if (!mounted) return;
+      setState(() => _error = e);
+      _soon = Timer(Duration(seconds: _waits[min(_failed++, _waits.length - 1)]), _load);
+    } finally {
+      _busy = false;
+    }
+  }
+
+  void _again() {
+    setState(() => _error = null);
+    unawaited(_load());
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return _build();
+    final data = _data;
+    if (data != null && data.isNotEmpty) {
+      return RefreshIndicator(onRefresh: _load, child: widget.builder(context, data));
+    }
+    if (_error != null) {
+      return Notice(
+        icon: Icons.cloud_off_rounded,
+        text: tr('nav-load-failed'),
+        action: FilledButton(style: Glass.of(context).button, onPressed: _again, child: Text(tr('ui-try-again'))),
+      );
+    }
+    if (data == null) return const Center(child: CircularProgressIndicator());
+    return Notice(icon: Icons.music_off_rounded, text: widget.empty ?? tr('nav-empty'));
   }
-
-  Widget _build() => FutureBuilder(
-    future: _data,
-    builder: (context, s) {
-      final data = s.data;
-      if (data != null && data.isNotEmpty) {
-        return RefreshIndicator(onRefresh: _again, child: widget.builder(context, data));
-      }
-      if (s.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
-      if (s.hasError) {
-        debugPrint('load: ${s.error}');
-        return Notice(
-          icon: Icons.cloud_off_rounded,
-          text: tr('nav-load-failed'),
-          action: FilledButton(style: Glass.of(context).button, onPressed: _again, child: Text(tr('ui-try-again'))),
-        );
-      }
-      return Notice(icon: Icons.music_off_rounded, text: widget.empty ?? tr('nav-empty'));
-    },
-  );
 }
 
 /// Builds its lists anew when a setting changes what's in them.

@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show IOException;
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -84,7 +86,9 @@ class Player extends BaseAudioHandler with ChangeNotifier {
   int _turn = 0;
   bool _loading = false;
   bool _wanted = false;
-  bool _retried = false;
+  /// How often this song has been tried again.
+  int _tries = 0;
+  static const _waits = [Duration.zero, Duration(milliseconds: 1500), Duration(seconds: 4)];
   int _failedInRow = 0;
   Duration _startedAt = Duration.zero;
   bool _findingMore = false;
@@ -256,7 +260,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
         ..loudness = saved.loudnessDb
         ..source = CastSource.file(saved.file);
     } else {
-      final s = await _stream(id, sure: _retried);
+      final s = await _stream(id, sure: _tries > 0);
       final headers = {'User-Agent': s.userAgent};
       source = s.hls
           ? HlsAudioSource(s.url, headers: headers)
@@ -748,7 +752,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
     _skip?.cancel();
     _soon?.cancel();
     if (_fading != null) _endFade();
-    if (at == Duration.zero) _retried = false;
+    if (at == Duration.zero) _tries = 0;
     mediaItem.add(_item(track));
     _broadcast();
     try {
@@ -795,27 +799,39 @@ class Player extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  /// Once more with a fresh address, then on to the next song, but not through a whole
-  /// queue that fails (no connection, say).
+  /// A few times more with a fresh address, further and further apart: a change of network
+  /// or a refusal passes. Then on to the next song, but not through a whole queue that
+  /// fails, and not without a connection.
   Future<void> _failed(Track track, Object e, Duration at) async {
-    noteLoad('"${track.title}" ${track.id} failed${_retried ? ' again' : ''}: $e');
+    noteLoad('"${track.title}" ${track.id} failed${_tries > 0 ? ', try ${_tries + 1}' : ''}: $e');
     // The others too: addresses only work on the network they were looked up on.
     _streams.clear();
     _spare?.ready = null;
-    if (!_retried && e is! MusicException) {
-      _retried = true;
-      // Not from zero, which would allow another retry.
-      return _start(at: at > Duration.zero ? at : const Duration(milliseconds: 1));
+    if (_tries < _waits.length && (e is! MusicException || e is Refusal)) {
+      final wait = _waits[_tries++];
+      if (wait > Duration.zero) {
+        final turn = _turn;
+        _loading = true;
+        _broadcast();
+        await Future<void>.delayed(wait);
+        if (turn != _turn) return;
+      }
+      // Not from zero, which would count the tries anew.
+      return _start(at: at > Duration.zero ? at : const Duration(milliseconds: 1), play: _wanted);
     }
     _loading = false;
     final why = e is MusicException ? e.message : tr('backend-unreachable');
     _messages.add(tr('status-track-failed', {'title': track.title, 'reason': why}));
     final next = _queue.following(ended: false);
-    if (++_failedInRow < 3 && next != null && _wanted && _guest == null) {
+    final offline = e is http.ClientException || e is TimeoutException || e is IOException;
+    // Without a connection the next one won't play either, unless it's downloaded.
+    final may = !offline || (next != null && _downloads.isSaved(_queue.tracks[next]));
+    if (++_failedInRow < 3 && next != null && may && _wanted && _guest == null) {
       _queue.jumpTo(next);
       return _start();
     }
     _wanted = false;
+    if (offline) _resumeAt = at;
     // The song before is still there, and isn't what Play should go on with.
     unawaited(_audio.stop());
     _broadcast();
@@ -826,7 +842,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
     final track = current;
     if (_loading || track == null) return;
     // It played for a while on this address, so it's worth another one.
-    if (_audio.position > _startedAt + const Duration(seconds: 10)) _retried = false;
+    if (_audio.position > _startedAt + const Duration(seconds: 10)) _tries = 0;
     unawaited(_failed(track, e, _audio.position));
   }
 
@@ -917,7 +933,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
     if (_loading) return;
     // Nothing loaded: the last song failed, or the service was stopped.
     if (_resumeAt != null || _audio.processingState == ProcessingState.idle) {
-      _retried = false;
+      _tries = 0;
       return _start(at: position);
     }
     _cast?.play();

@@ -23,6 +23,7 @@ class _Tube {
       '/youtubei/v1/player' => 'player',
       '/videoplayback' => 'file',
       '/list' => 'list',
+      '/youtubei/v1/browse' => 'browse',
       final p => p,
     };
     asked.add(what);
@@ -43,6 +44,36 @@ class _Tube {
         200,
       ),
       'file' => http.Response('', cut ? 403 : 206),
+      'browse' => http.Response(
+        jsonEncode({
+          'contents': {
+            'musicCarouselShelfRenderer': {
+              'header': {
+                'title': {
+                  'runs': [
+                    {'text': 'Quick picks'},
+                  ],
+                },
+              },
+              'contents': [
+                {
+                  'musicTwoRowItemRenderer': {
+                    'title': {
+                      'runs': [
+                        {'text': 'An album'},
+                      ],
+                    },
+                    'navigationEndpoint': {
+                      'browseEndpoint': {'browseId': 'MPREb_1'},
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+        200,
+      ),
       _ => http.Response(
         '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",NAME="Default",DEFAULT=YES,URI="https://m.test/audio"\n',
         200,
@@ -115,5 +146,43 @@ void main() {
     await api.stream('b');
     expect(tube.asked, contains('player'));
     expect(tube.asked.where((a) => a == 'player').length, greaterThan(1));
+  });
+
+  test('a page refused at random is asked for again, and home is kept', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final tube = _Tube();
+    final api = MusicApi(client: tube.client, prefs: prefs);
+    expect(api.lastHome(), isNull);
+    tube.first['browse'] = () async => http.Response('', 403);
+    final feed = await api.home();
+    expect(tube.asked, ['home', 'browse', 'browse']);
+    expect(feed.shelves.single.collections.single.title, 'An album');
+    final later = MusicApi(client: tube.client, prefs: prefs);
+    expect(later.lastHome()!.shelves.single.title, feed.shelves.single.title);
+    later.region = 'US';
+    expect(later.lastHome(), isNull);
+  });
+
+  test('a song refused as a robot gets a new visitor', () async {
+    final tube = _Tube();
+    final api = MusicApi(client: tube.client);
+    await api.stream('a');
+    tube.asked.clear();
+    http.Response robot() => http.Response(
+      jsonEncode({
+        'playabilityStatus': {'status': 'LOGIN_REQUIRED', 'reason': 'Sign in to confirm you’re not a bot'},
+      }),
+      200,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
+    var n = 0;
+    Future<http.Response> no() async {
+      if (++n < 2) tube.first['player'] = no;
+      return robot();
+    }
+
+    tube.first['player'] = no;
+    expect((await api.stream('b')).url.host, 'g.test');
+    expect(tube.asked, containsAllInOrder(['player', 'player', 'home', 'player']));
   });
 }

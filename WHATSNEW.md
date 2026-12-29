@@ -1,5 +1,3 @@
-- Liked songs and playlists stay the same on your phone and PC, on the same Wi-Fi
-- Playlists and likes on the PC without signing in
-- What the phone and PC say to each other is encrypted; pair them once more, and check that both show the same number
-- A home screen widget on Android: play, pause and skip without opening the app
-- Update both: 1.2 doesn't find older versions
+- Fewer songs that "can't play": when YouTube Music refuses one, or the network changes, it's tried a few more times
+- Without a connection the song waits for you, instead of the queue running on
+- Home shows at once what it had last time, and loads again by itself when it failed

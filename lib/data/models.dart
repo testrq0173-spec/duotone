@@ -149,6 +149,24 @@ class Shelf {
 
   /// The whole list this row starts, where the page links to one.
   final PageLink? more;
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'strap': strap,
+    'tracks': tracks,
+    'collections': collections,
+    if (more case final m?) 'more': [m.browseId, m.params],
+  };
+  factory Shelf.fromJson(Map<String, dynamic> j) => Shelf(
+    title: j['title'] as String,
+    strap: j['strap'] as String?,
+    tracks: [for (final t in j['tracks'] as List) Track.fromJson(t as Map<String, dynamic>)],
+    collections: [for (final c in j['collections'] as List) Collection.fromJson(c as Map<String, dynamic>)],
+    more: switch (j['more']) {
+      [final String id, final String? params] => PageLink(id, params),
+      _ => null,
+    },
+  );
 }
 
 /// The home page: its moods to pick from, and its rows.
@@ -156,6 +174,17 @@ class HomeFeed {
   const HomeFeed(this.chips, this.shelves);
   final List<HomeChip> chips;
   final List<Shelf> shelves;
+
+  Map<String, dynamic> toJson() => {
+    'chips': [
+      for (final c in chips) [c.title, c.params, c.podcasts],
+    ],
+    'shelves': shelves,
+  };
+  factory HomeFeed.fromJson(Map<String, dynamic> j) => HomeFeed(
+    [for (final c in j['chips'] as List) HomeChip(c[0] as String, c[1] as String, podcasts: c[2] as bool)],
+    [for (final s in j['shelves'] as List) Shelf.fromJson(s as Map<String, dynamic>)],
+  );
 }
 
 class HomeChip {

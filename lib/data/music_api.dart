@@ -17,6 +17,12 @@ class MusicException implements Exception {
   String toString() => message;
 }
 
+/// The service said no to the request, not to the song: often at random, and the same one
+/// goes through a moment later.
+class Refusal extends MusicException {
+  const Refusal(super.message);
+}
+
 /// Reads YouTube Music's pages and finds a song's audio address, signed out.
 ///
 /// The requests follow those of ytm-rs (GPL-3.0, github.com/grapedjuice/ytm-rs,
@@ -25,11 +31,13 @@ class MusicException implements Exception {
 class MusicApi {
   MusicApi({http.Client? client, this.region = 'IN', SharedPreferences? prefs})
     : _http = client ?? http.Client(),
+      _own = client == null,
       _prefs = prefs {
     _recall();
   }
 
-  final http.Client _http;
+  http.Client _http;
+  final bool _own;
   final SharedPreferences? _prefs;
 
   /// The country whose charts, home page and new releases are shown.
@@ -100,11 +108,15 @@ class MusicApi {
   /// A remembered visitor the server won't have anymore is replaced by a new one, once.
   bool _forget() {
     if (!_recalled) return false;
+    _renew();
+    return true;
+  }
+
+  void _renew() {
     _recalled = false;
     _session = null;
     _cut = null;
     noteLoad('a new visitor is needed');
-    return true;
   }
 
   /// Asks with [send], and a second time when no answer came in 2.5 s or the connection
@@ -118,6 +130,9 @@ class MusicApi {
     void go() {
       final n = 3 - left--;
       out++;
+      // On a new connection: after a change of network, or a sleep, the kept ones are dead.
+      // The old ones close by themselves when idle.
+      if (n == 2 && _own) _http = http.Client();
       send().then(
         (v) {
           out--;
@@ -171,14 +186,34 @@ class MusicApi {
     return (visitor: visitor, version: _between(html, '"INNERTUBE_CLIENT_VERSION":"', '"') ?? _fallbackVersion);
   }
 
-  Future<Map<String, dynamic>> _call(String endpoint, Map<String, dynamic> body, {String? hl}) async {
-    await _web();
-    final r = await _ask(endpoint, () => _post(endpoint, body, hl));
-    if (r.statusCode != 200) {
-      if (const {400, 401, 403}.contains(r.statusCode) && _forget()) return _call(endpoint, body, hl: hl);
-      throw MusicException(tr('backend-http-status', {'status': r.statusCode}));
+  /// How long after a refusal the same is asked again, as ytm-rs does.
+  static const _again = [
+    Duration(milliseconds: 500),
+    Duration(milliseconds: 1500),
+    Duration(milliseconds: 3000),
+  ];
+
+  Future<Map<String, dynamic>> _call(
+    String endpoint,
+    Map<String, dynamic> body, {
+    String? hl,
+    int again = 3,
+  }) async {
+    for (var n = 0; ; n++) {
+      await _web();
+      final r = await _ask(endpoint, () => _post(endpoint, body, hl));
+      final status = r.statusCode;
+      if (status == 200) return jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      noteLoad('$endpoint: refused, $status');
+      if (const {400, 401, 403}.contains(status) && _forget()) continue;
+      if (n >= again || !(const {400, 401, 403, 429}.contains(status) || status >= 500)) {
+        throw Refusal(tr('backend-http-status', {'status': status}));
+      }
+      // A new visitor is refused as often, so it's only for the last try, or a request
+      // that itself looks out of date.
+      if (status == 400 || n == again - 1) _renew();
+      await Future<void>.delayed(_again[n]);
     }
-    return jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
   }
 
   Future<http.Response> _post(String endpoint, Map<String, dynamic> body, String? hl) async {
@@ -213,6 +248,19 @@ class MusicApi {
         .timeout(const Duration(seconds: 15));
   }
 
+  String get _homeKey => '$region $language $restricted $hideExplicit $podcasts';
+
+  /// Home as it last came, to show until today's is here.
+  HomeFeed? lastHome() {
+    try {
+      final j = jsonDecode(_prefs?.getString('home') ?? 'null');
+      return j == null || j['for'] != _homeKey ? null : HomeFeed.fromJson(j['feed'] as Map<String, dynamic>);
+    } catch (e) {
+      noteLoad('last home: $e');
+      return null;
+    }
+  }
+
   /// The home page, or with a chip's [params] its songs for that mood.
   Future<HomeFeed> home([String? params]) async {
     var page = await _call('browse', {'browseId': 'FEmusic_home', 'params': ?params});
@@ -225,13 +273,17 @@ class MusicApi {
       final token = _continuation(page);
       if (token == null) break;
       try {
-        page = await _call('browse', {'continuation': token});
+        page = await _call('browse', {'continuation': token}, again: 0);
       } catch (_) {
         break; // What came before is a page of its own.
       }
       shelves.addAll(parseShelves(page));
     }
-    return HomeFeed(chips, _allowed(shelves));
+    final feed = HomeFeed(chips, _allowed(shelves));
+    if (params == null && feed.shelves.isNotEmpty) {
+      await _prefs?.setString('home', jsonEncode({'for': _homeKey, 'feed': feed.toJson()}));
+    }
+    return feed;
   }
 
   List<Track> _songs(List<Track> t) => hideExplicit ? t.where((t) => !t.explicit).toList() : t;
@@ -409,7 +461,9 @@ class MusicApi {
   /// off after 1 MiB (an experiment on some visitors), its HLS playlist still plays.
   /// What was found of earlier songs is taken to hold for this one, unless it has to be
   /// [sure]: for a download, or when the song just failed.
-  Future<AudioStream> stream(String id, {bool sure = false}) async {
+  Future<AudioStream> stream(String id, {bool sure = false}) => _find(id, sure: sure);
+
+  Future<AudioStream> _find(String id, {required bool sure, bool renewed = false}) async {
     await _web();
     MusicException? refused;
     for (final client in _players) {
@@ -417,7 +471,7 @@ class MusicApi {
       try {
         resp = await _ask('player ${client.name} $id', () => _player(id, client));
       } on MusicException catch (e) {
-        refused ??= e;
+        if (refused == null || e is Refusal) refused = e;
         continue;
       }
       final data = resp['streamingData'] as Map<String, dynamic>? ?? const {};
@@ -461,7 +515,11 @@ class MusicApi {
       }
     }
     // It may be the remembered visitor that's refused, not the song.
-    if (_forget()) return stream(id, sure: true);
+    if (_forget()) return _find(id, sure: true, renewed: true);
+    if (refused is Refusal && !renewed) {
+      _renew();
+      return _find(id, sure: true, renewed: true);
+    }
     throw refused ?? MusicException(tr('backend-unexpected-reply'));
   }
 
@@ -502,11 +560,14 @@ class MusicApi {
           }),
         )
         .timeout(const Duration(seconds: 10));
-    if (r.statusCode != 200) throw MusicException(tr('backend-http-status', {'status': r.statusCode}));
+    if (r.statusCode != 200) throw Refusal(tr('backend-http-status', {'status': r.statusCode}));
     final resp = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
     final status = resp['playabilityStatus'] as Map<String, dynamic>? ?? const {};
     if (status['status'] != 'OK') {
-      throw MusicException(status['reason'] as String? ?? tr('backend-unexpected-reply'));
+      final reason = status['reason'] as String?;
+      // "Sign in to confirm you're not a bot": about this visitor, not the song.
+      if (status['status'] == 'LOGIN_REQUIRED' && (reason ?? '').contains(' bot')) throw Refusal(reason!);
+      throw MusicException(reason ?? tr('backend-unexpected-reply'));
     }
     return resp;
   }

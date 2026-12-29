@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:music_mobile/data/words.dart';
 import 'package:music_mobile/data/models.dart';
@@ -115,6 +118,44 @@ void main() {
     expect(said, [
       tr('status-track-failed', {'title': 'a', 'reason': 'Not available.'}),
     ]);
+  });
+
+  test('a refusal passes, and the song plays after all', () async {
+    api.failing['a'] = const Refusal('403');
+    unawaited(player.playAll(songs));
+    await settle();
+    expect((player.loading, player.playing), (true, true));
+    expect(said, isEmpty);
+    api.failing.clear();
+    await settle(1800);
+    expect((player.current!.id, player.loading, player.playing), ('a', false, true));
+    expect(said, isEmpty);
+  });
+
+  test('paused while it waits to try again, it stays paused', () async {
+    api.failing['a'] = const Refusal('403');
+    unawaited(player.playAll(songs));
+    await settle();
+    await player.pause();
+    api.failing.clear();
+    await settle(1800);
+    expect((player.current!.id, player.loading, player.playing), ('a', false, false));
+  });
+
+  test('with the connection gone it stays on the song, and Play goes on with it', () async {
+    for (final t in songs) {
+      api.failing[t.id] = http.ClientException('no network');
+    }
+    await player.playAll(songs);
+    await settle(6200);
+    expect((player.current!.id, player.playing, player.loading), ('a', false, false));
+    expect(said, [
+      tr('status-track-failed', {'title': 'a', 'reason': tr('backend-unreachable')}),
+    ]);
+    api.failing.clear();
+    await player.play();
+    await settle();
+    expect((player.current!.id, player.playing), ('a', true));
   });
 
   test('without a connection it gives up rather than run through the queue', () async {

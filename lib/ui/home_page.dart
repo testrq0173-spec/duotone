@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../data/models.dart';
+import '../data/music_api.dart';
 import '../data/words.dart';
 import 'app.dart';
 import 'common.dart';
@@ -20,6 +21,16 @@ class _HomePageState extends State<HomePage> {
 
   /// The first page's, kept so they stay while a mood loads.
   List<HomeChip> _chips = const [];
+
+  bool _seen = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_seen) return;
+    _seen = true;
+    _chips = Services.of(context).api.lastHome()?.chips ?? const [];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,9 +61,13 @@ class _HomePageState extends State<HomePage> {
             child: ByRegion(
               builder: (_) => Loaded<Shelf>(
                 key: ValueKey(_mood?.title),
+                last: _mood == null ? s.api.lastHome()?.shelves : null,
                 load: () async {
-                  final feed = await s.api.home(_mood?.params);
-                  if (mounted && _chips.isEmpty) setState(() => _chips = feed.chips);
+                  final mood = _mood;
+                  final feed = await s.api.home(mood?.params);
+                  // The service has an empty page now and then; there's always something.
+                  if (mood == null && feed.shelves.isEmpty) throw MusicException(tr('backend-unexpected-reply'));
+                  if (mounted && mood == null && feed.chips.isNotEmpty) setState(() => _chips = feed.chips);
                   return feed.shelves;
                 },
                 builder: (context, shelves) => ListView(
