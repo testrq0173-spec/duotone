@@ -155,6 +155,15 @@ fn placeholder(app: &mut App, ui: &mut Ui, now: f64, rows: usize, card: f32) {
             offline(app, ui);
             return;
         }
+        // Refused, or slow: asked for again by itself, less often the longer it lasts.
+        let next = *app.online_check.get_or_insert(now + app.online_wait);
+        if now >= next {
+            let wait = (app.online_wait * 2.0).min(super::ONLINE_WAIT_MOST);
+            app.refresh();
+            app.online_wait = wait;
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(0.1)));
+        }
         ui.add_space(40.0);
         ui.add(egui::Label::new(RichText::new(crate::tr!("nav-load-failed")).color(theme::text_dim())).wrap());
         ui.add_space(12.0);

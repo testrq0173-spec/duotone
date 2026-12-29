@@ -1729,7 +1729,7 @@ impl Backend {
                     Ok(()) => return Ok(None),
                     Err(e) => {
                         log::warn!("play {video_id}: {e:#}");
-                        let msg = if unreachable(&e) { crate::tr!("backend-unreachable").to_owned() } else { format!("{e:#}") };
+                        let msg = if unreachable(&e) || no_answer(&e) { crate::tr!("backend-unreachable").to_owned() } else { format!("{e:#}") };
                         Resp::PlayError { generation, msg, offer_backup_at: None }
                     }
                 },
@@ -3040,6 +3040,18 @@ impl Backend {
         }
         match self.resolve_from(Source::VisionOs, video_id, want).await {
             Ok(s) => Ok((Source::VisionOs, s)),
+            // Signed out and still taken for a robot: another player, then another visitor.
+            Err(e) if bot_check(&e) && self.api.account().is_none() => {
+                if !self.refused(video_id, Source::IosProducer)
+                    && let Ok(s) = self.resolve_from(Source::IosProducer, video_id, Want::Aac).await
+                {
+                    log::info!("{video_id}: visionOS said {e}; iOS Producer plays it");
+                    return Ok((Source::IosProducer, s));
+                }
+                log::warn!("{video_id}: {e:#}; trying as a new visitor");
+                self.api.visitor_data(true).await?;
+                Ok((Source::VisionOs, self.resolve_from(Source::VisionOs, video_id, want).await?))
+            }
             // Age-restricted or Premium-only: only signed-in web players get it.
             Err(e) if needs_account(&e) => {
                 log::info!("{video_id} needs a signed-in player ({e:#})");
@@ -3472,9 +3484,7 @@ fn needs_account(e: &anyhow::Error) -> bool {
 }
 
 fn bot_check(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<innertube::Refused>().is_some_and(|r| {
-        r.status == "LOGIN_REQUIRED" && r.reason.to_ascii_lowercase().contains("not a bot")
-    })
+    e.downcast_ref::<innertube::Refused>().is_some_and(innertube::Refused::bot_check)
 }
 
 /// Whether a refreshed stream's segments fit the buffer. The download checks their
@@ -3550,6 +3560,12 @@ fn artist_pic(found: &[Card], id: &str, name: &str) -> Option<crate::discord::Ba
 /// resolve. Not a server that answered with an error, nor one that's slow, nor a proxy
 /// that answered and wouldn't pass the request on (it wants a sign-in, say): reqwest
 /// counts that as connecting too, and its own error says more.
+/// No answer came, or none of use (slow, broken off, the server in trouble): the song may
+/// well play a little later.
+fn no_answer(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<reqwest::Error>() || c.is::<ytmapi::NoVisitor>())
+}
+
 fn unreachable(e: &anyhow::Error) -> bool {
     let proxy_said_no = e.chain().any(|c| matches!(c.to_string().as_str(), "tunnel error: proxy authorization required" | "tunnel error: unsuccessful"));
     !proxy_said_no && e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_connect))

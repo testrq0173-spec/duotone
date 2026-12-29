@@ -199,6 +199,19 @@ impl App {
         }
     }
 
+    /// What plays here goes in this computer's own history once it's really playing.
+    pub(super) fn note_play(&mut self) {
+        if self.noted == self.generation || self.buffering || self.connect.away() || !self.playing() || !self.audio.status.started(self.generation) {
+            return;
+        }
+        let Some(t) = self.heard_song().cloned() else { return };
+        self.noted = self.generation;
+        self.plays.add(&t);
+        if !self.logged_in && self.history.is_some() {
+            self.history = Some(self.plays.tracks().to_vec());
+        }
+    }
+
     /// Tell Last.fm and ListenBrainz what's playing, and scrobble it once it has played
     /// half its length or 4 minutes (songs under 30 s don't count). Runs every frame, like
     /// Discord's.

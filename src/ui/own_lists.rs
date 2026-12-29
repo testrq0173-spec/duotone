@@ -234,6 +234,6 @@ impl App {
 impl LibTab {
     /// Nothing of it is there signed out.
     pub(super) fn needs_account(self) -> bool {
-        !matches!(self, Self::Playlists | Self::Songs | Self::Downloads)
+        !matches!(self, Self::Playlists | Self::Songs | Self::History | Self::Downloads)
     }
 }

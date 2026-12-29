@@ -877,6 +877,20 @@ impl App {
 
     /// The home feed, replacing the one shown.
     fn on_home(&mut self, page: HomePage) {
+        // YouTube Music sends an empty page now and then: the one shown stays, and with
+        // none it counts as a failure, which is tried again.
+        if page.shelves.is_empty() && !self.home_mood {
+            log::warn!("home: came empty");
+            self.home_loading = false;
+            if self.home.as_ref().is_none_or(|h| h.shelves.is_empty()) {
+                self.home = None;
+                self.load_failed |= self.page == Page::Home;
+            }
+            if self.page == Page::Home {
+                self.loading = false;
+            }
+            return;
+        }
         // Until the account menu answers (Req::Account).
         if self.account_avatar.is_none() {
             self.account_avatar = page.shelves.iter().find(|s| s.own).and_then(|s| s.strap_thumb.clone());
@@ -1072,6 +1086,18 @@ impl App {
     fn on_play_error(&mut self, generation: u64, msg: String, offer_backup_at: Option<Duration>) {
         if generation == self.generation {
             if offer_backup_at.is_some_and(|at| self.offer_backup_stream(at)) {
+                return;
+            }
+            let unreached = msg == crate::tr!("backend-unreachable");
+            // So does a refusal as a robot, which has nothing to do with the song.
+            let robot = msg.contains("not a bot");
+            if (unreached || robot) && !self.jam.guest() {
+                if self.play_later() {
+                    return;
+                }
+                self.hold_unreached();
+                let title = self.current().map(|t| t.title.clone()).unwrap_or_default();
+                self.toast(crate::tr!("status-track-failed", title = title.as_str(), reason = msg.as_str()));
                 return;
             }
             self.buffering = false;

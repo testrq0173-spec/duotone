@@ -516,6 +516,41 @@ impl App {
         self.toast(crate::tr!("status-track-disconnected", title = title.as_str()));
     }
 
+    /// The song couldn't start: YouTube Music wasn't reached. The same again a little later,
+    /// a few times, rather than running through the queue; then it waits, ready to go on.
+    /// False: it isn't tried again.
+    pub(super) fn play_later(&mut self) -> bool {
+        const WAITS: [f32; 3] = [1.0, 3.0, 6.0];
+        let Some(wait) = WAITS.get(self.recoveries as usize) else { return false };
+        self.recoveries += 1;
+        log::info!("trying again in {wait} s (try {})", self.recoveries);
+        self.play_again = Some((std::time::Instant::now() + Duration::from_secs_f32(*wait), self.generation));
+        true
+    }
+
+    pub(super) fn try_play_again(&mut self, ctx: &egui::Context) {
+        let Some((due, generation)) = self.play_again else { return };
+        // Another song, or a pause, came first.
+        if generation != self.generation || !self.buffering {
+            self.play_again = None;
+            return;
+        }
+        let left = due.saturating_duration_since(std::time::Instant::now());
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        self.play_again = None;
+        let at = self.start_at;
+        self.play_current_at(at, at.is_zero());
+    }
+
+    /// It never came: the song stays, and Play tries it again.
+    pub(super) fn hold_unreached(&mut self) {
+        self.hold_interrupted_track(self.start_at);
+        self.recoveries = 0;
+    }
+
     pub(super) fn offer_backup_stream(&mut self, at: Duration) -> bool {
         use super::BackupPrompt;
         if self.backup_stream || self.backup_prompt == BackupPrompt::Dismissed || self.jam.guest() || self.current().is_none() {
@@ -698,6 +733,7 @@ impl App {
         self.audio.send(if self.handoff && from.is_zero() { AudioCmd::Handoff } else { AudioCmd::Stop });
         self.audio.send(AudioCmd::Warm);
         self.buffering = true;
+        self.start_at = from;
         self.seek_drag = None;
         // A carried song version goes with its music video, which plays if the song won't.
         // A kept row uses the current preference even when its play starts partway in.

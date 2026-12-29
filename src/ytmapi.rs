@@ -20,6 +20,18 @@ const REFRESH: Duration = Duration::from_secs(24 * 3600);
 /// Accepts YouTube's cookie consent, so anonymous requests get content, not a consent page.
 const CONSENT: &str = "SOCS=CAISAiAD";
 
+/// music.youtube.com couldn't be read for one.
+#[derive(Debug)]
+pub struct NoVisitor;
+
+impl std::fmt::Display for NoVisitor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("couldn't get a YouTube visitor ID")
+    }
+}
+
+impl std::error::Error for NoVisitor {}
+
 /// Client version and visitor ID read from music.youtube.com, cached on disk.
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Web {
@@ -246,7 +258,7 @@ impl Api {
         let refresh = if crate::proxy::can_switch_exit() { 9 * 60 } else { REFRESH.as_secs() };
         let unchecked = crate::proxy::active().resolve().is_some() && !self.checked.load(Relaxed);
         let stale = unchecked || slot.as_ref().is_none_or(|w| fresh || now.saturating_sub(w.at) > refresh || w.visitor_data.is_empty());
-        let backing_off = now.saturating_sub(self.failed_at.load(Relaxed)) < 30;
+        let backing_off = now.saturating_sub(self.failed_at.load(Relaxed)) < 3;
         if stale && !(backing_off && !unchecked) {
             let mut switched = false;
             loop {
@@ -309,7 +321,7 @@ impl Api {
     /// An anonymous visitor ID (the visionOS player needs one too).
     pub async fn visitor_data(&self, fresh: bool) -> anyhow::Result<String> {
         let w = self.web(fresh).await;
-        anyhow::ensure!(!w.visitor_data.is_empty(), "couldn't get a YouTube visitor ID");
+        anyhow::ensure!(!w.visitor_data.is_empty(), NoVisitor);
         Ok(w.visitor_data)
     }
 

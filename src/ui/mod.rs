@@ -937,6 +937,13 @@ pub struct App {
     connect: connect::Session,
     /// Duotone's own liked songs and playlists, and the likes among them the hearts show.
     shared: crate::shared::Shared,
+    plays: crate::plays::Plays,
+    /// The play (its generation) last put in `plays`.
+    noted: u64,
+    /// Where in the song the last play was to start.
+    start_at: Duration,
+    /// The song couldn't start for want of a connection: when to try again, and its play.
+    play_again: Option<(std::time::Instant, u64)>,
     own_liked: std::collections::HashSet<String>,
     signing_in: Arc<AtomicBool>,
     cookie_import_open: bool,
@@ -1121,6 +1128,7 @@ impl App {
             crate::transfer::Transfer::new(backend.data_dir(), Arc::new(move || b.wake()))
         };
         let hotkeys = hotkeys::State::new(backend.data_dir());
+        let plays = crate::plays::Plays::load(backend.data_dir());
         let shared = crate::shared::Shared::load(backend.data_dir());
         let mut app = Self {
             backend,
@@ -1456,6 +1464,10 @@ impl App {
             recognizing: Default::default(),
             jam: Default::default(),
             shared,
+            plays,
+            noted: 0,
+            start_at: Duration::ZERO,
+            play_again: None,
             own_liked: Default::default(),
             connect: connect::Session::new(get("connect").is_none_or(|v| v == "1")),
             toast: None,
@@ -1717,6 +1729,11 @@ impl App {
             }
             Page::Artist(id) => Some(Req::Artist(id.clone())),
             Page::Library(LibTab::History) if self.logged_in => Some(Req::History),
+            // Signed out, what was played on this computer.
+            Page::Library(LibTab::History) => {
+                self.history = Some(self.plays.tracks().to_vec());
+                None
+            }
             Page::Library(LibTab::Uploads) if self.logged_in => Some(Req::Uploads),
             Page::Library(LibTab::Songs) => {
                 self.visit_list(LIKED_MUSIC, false);
@@ -2131,6 +2148,8 @@ impl eframe::App for App {
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);
         self.sync_scrobbles();
+        self.note_play();
+        self.try_play_again(ctx);
         self.sync_server_queue(refocused, now);
         self.tick_updates(ctx, now);
         let np = widgets::NowPlaying {

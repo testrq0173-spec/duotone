@@ -248,7 +248,31 @@ async fn player(http: &reqwest::Client, video_id: &str, visitor_data: &str) -> a
     player_with(http, video_id, visitor_data, &VISIONOS).await
 }
 
+/// YouTube refuses the odd anonymous request at random ("Sign in to confirm you're not a
+/// bot", or a 403), and takes the same one a moment later: so it's asked again, twice.
 async fn player_with(http: &reqwest::Client, video_id: &str, visitor_data: &str, client: &Client) -> anyhow::Result<Value> {
+    for wait in [300, 900] {
+        match player_once(http, video_id, visitor_data, client).await {
+            Err(e) if passes(&e) => {
+                log::info!("{video_id}: {} refused ({e:#}); asking again", client.name);
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            }
+            r => return r,
+        }
+    }
+    player_once(http, video_id, visitor_data, client).await
+}
+
+/// Whether a refusal is about the request, not the video.
+fn passes(e: &anyhow::Error) -> bool {
+    if let Some(r) = e.downcast_ref::<Refused>() {
+        return r.bot_check();
+    }
+    let status = e.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status);
+    status.is_some_and(|s| s.as_u16() == 403 || s.as_u16() == 429 || s.is_server_error())
+}
+
+async fn player_once(http: &reqwest::Client, video_id: &str, visitor_data: &str, client: &Client) -> anyhow::Result<Value> {
     let body = json!({
         "context": {"client": {
             "clientName": client.name,
@@ -301,6 +325,13 @@ pub struct Refused {
     pub reason: String,
 }
 
+impl Refused {
+    /// YouTube takes the visitor for a robot; the video itself is fine.
+    pub fn bot_check(&self) -> bool {
+        self.status == "LOGIN_REQUIRED" && self.reason.to_ascii_lowercase().contains("not a bot")
+    }
+}
+
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.status, self.reason)
@@ -312,6 +343,15 @@ impl std::error::Error for Refused {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_of_the_request_is_asked_again() {
+        let refused = |status: &str, reason: &str| anyhow::Error::from(Refused { status: status.into(), reason: reason.into() });
+        assert!(passes(&refused("LOGIN_REQUIRED", "Sign in to confirm you’re not a bot")));
+        assert!(!passes(&refused("LOGIN_REQUIRED", "Sign in to confirm your age")));
+        assert!(!passes(&refused("ERROR", "This video is not available")));
+        assert!(!passes(&anyhow::anyhow!("timed out")));
+    }
 
     #[test]
     fn hls_audio_rendition_and_segments() {
