@@ -28,7 +28,10 @@ class CastDevice {
 /// Android only lets answers to a search on the network through while this is held.
 const _wifi = MethodChannel('duotone/wifi');
 
-Stream<CastDevice> findCastDevices({Duration wait = const Duration(seconds: 6)}) async* {
+/// How long speakers are looked for; none in tests, which have no network of their own.
+Duration castSearch = const Duration(seconds: 6);
+
+Stream<CastDevice> findCastDevices() async* {
   if (Platform.isAndroid) await _wifi.invokeMethod<void>('search', true).catchError((_) {});
   // Android has no reusePort for this, which the package asks for by default.
   final mdns = MDnsClient(
@@ -38,7 +41,7 @@ Stream<CastDevice> findCastDevices({Duration wait = const Duration(seconds: 6)})
   final seen = <String>{};
   try {
     await mdns.start();
-    final until = DateTime.now().add(wait);
+    final until = DateTime.now().add(castSearch);
     while (DateTime.now().isBefore(until)) {
       final names = await mdns
           .lookup<PtrResourceRecord>(

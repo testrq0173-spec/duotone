@@ -7,6 +7,7 @@ import 'package:music_mobile/data/models.dart';
 import 'package:music_mobile/data/library.dart';
 import 'package:music_mobile/data/settings.dart';
 import 'package:music_mobile/data/words.dart';
+import 'package:music_mobile/player/cast.dart';
 import 'package:music_mobile/player/connect.dart';
 import 'package:music_mobile/player/play_queue.dart';
 import 'package:music_mobile/player/player.dart';
@@ -193,6 +194,7 @@ void main() {
 
   testWidgets('the list of devices, and the question on the other one', (tester) async {
     const port = 26594;
+    castSearch = Duration.zero;
     tester.view
       ..physicalSize = const Size(780, 1688)
       ..devicePixelRatio = 2;
@@ -264,10 +266,6 @@ void main() {
       }
       await Future<void>.delayed(const Duration(milliseconds: 200));
     });
-    // The look for Chromecast speakers ends partly in real time, partly in the test's.
-    for (var i = 0; i < 5; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
-      await tester.pump(const Duration(minutes: 1));
-    }
+    await tester.pump(const Duration(minutes: 1));
   }, timeout: const Timeout(Duration(seconds: 60)));
 }
