@@ -322,4 +322,27 @@ mod tests {
         let e = Solver::new(&dir).solve(&player, Some("abc".into()), None).await.unwrap_err();
         assert!(format!("{e:#}").contains("player 0badc0de"), "{e:#}");
     }
+
+    /// YouTube's player of today is prepared and solves, also over bytecode that another
+    /// version of QuickJS left.
+    #[tokio::test]
+    #[ignore = "asks YouTube"]
+    async fn solves_live() {
+        let dir = std::env::temp_dir().join(format!("duotone-jsc-{}", std::process::id()));
+        let http = reqwest::Client::new();
+        let solver = Solver::new(&dir);
+        let player = solver.player(&http).await.unwrap();
+        let n = Some("KG5LOWGmvCAZnEFnL0Q".to_owned());
+        let first = solver.solve(&player, n.clone(), None).await.unwrap().0.unwrap();
+        println!("{}: {first}", player.id);
+        assert_ne!(Some(&first), n.as_ref());
+        let kept = dir.join("ejs").join(format!("{}.qbc", player.id));
+        let ours = std::fs::read(&kept).unwrap();
+        let mut old = ours.clone();
+        old[0] -= 1;
+        std::fs::write(&kept, old).unwrap();
+        assert_eq!(Solver::new(&dir).solve(&player, n, None).await.unwrap().0.unwrap(), first);
+        assert_eq!(std::fs::read(&kept).unwrap(), ours);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

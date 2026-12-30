@@ -1,3 +1,3 @@
-- Home is made for you, without signing in: quick picks, playlists, artists and albums around what you play and like
-- The queue follows your taste: songs you play through and like bring more like them, and after two skips in a row it changes course
-- What you like is learnt and kept on this PC only
+- Safer updates: a new version that can't be checked against its fingerprint is not installed
+- On the PC, newer versions of the parts that read what comes from the internet
+- On the phone, Spotify, Last.fm and ListenBrainz sign-ins are now kept encrypted

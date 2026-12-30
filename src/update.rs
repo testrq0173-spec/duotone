@@ -742,7 +742,11 @@ impl Updater {
                     anyhow::bail!("{want}'s SHA-256 is {got}, not {sum}");
                 }
             }
-            None => log::warn!("update: release {tag} gives no SHA-256 for {want}, so it isn't checked"),
+            // What can't be checked isn't installed.
+            None => {
+                let _ = std::fs::remove_file(&path);
+                anyhow::bail!("release {tag} gives no SHA-256 for {want}");
+            }
         }
         // Old downloads are no longer needed.
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
