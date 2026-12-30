@@ -19,6 +19,7 @@ import 'data/sponsorblock.dart';
 import 'data/taste.dart';
 import 'data/translate.dart';
 import 'data/update.dart';
+import 'data/vault.dart';
 import 'data/words.dart';
 import 'player/connect.dart';
 import 'player/home_widget.dart';
@@ -30,6 +31,8 @@ import 'ui/transfer_page.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
+  final vault = Vault(prefs);
+  await vault.load();
   final phone = PlatformDispatcher.instance.locale;
   final settings = Settings(prefs, region: phone.countryCode ?? 'IN');
   await loadThemes();
@@ -39,7 +42,7 @@ Future<void> main() async {
   final taste = Taste(prefs, liked: () => library.liked, recent: library.recent);
   final folder = Directory('${(await getApplicationSupportDirectory()).path}/downloads');
   final downloads = Downloads(prefs, api, folder);
-  final scrobbler = Scrobbler(prefs);
+  final scrobbler = Scrobbler(prefs, vault: vault);
   final player = await AudioService.init(
     builder: () => Player(
       api,
@@ -70,7 +73,7 @@ Future<void> main() async {
   });
   final jam = Jam(player, settings);
   player.onSeek = jam.seeked;
-  final connect = Connect(player, settings, prefs, name: await deviceName(), library: library);
+  final connect = Connect(player, settings, prefs, name: await deviceName(), library: library, vault: vault);
   HomeWidget(player);
   final lyrics = LyricsApi(plain: api.lyrics)..uses = settings.lyricsFrom;
   settings.resumeOnOpen ? unawaited(player.play()) : player.warmUp();
@@ -85,7 +88,7 @@ Future<void> main() async {
         settings: settings,
         downloads: downloads,
         scrobbler: scrobbler,
-        spotify: SpotifyImport(Transfer(Spotify(prefs), api, library)),
+        spotify: SpotifyImport(Transfer(Spotify(prefs, vault: vault), api, library)),
         translator: Translator(),
         jam: jam,
         connect: connect,

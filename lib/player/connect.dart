@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/vault.dart';
 import '../data/library.dart';
 import '../data/models.dart';
 import '../data/settings.dart';
@@ -120,7 +121,15 @@ const _channel = MethodChannel('duotone/wifi');
 /// Duotone on the same network: phones and computers that find each other and control each
 /// other's music. The PC's end, and how it works, is in `src/connect.rs` there.
 class Connect extends ChangeNotifier {
-  Connect(this._player, this._settings, this._prefs, {this.name = 'Duotone', this.findPort = _find, this.library}) {
+  Connect(
+    this._player,
+    this._settings,
+    this._prefs, {
+    this.name = 'Duotone',
+    this.findPort = _find,
+    this.library,
+    Vault? vault,
+  }) : _vault = vault ?? Vault(_prefs) {
     library?.onNews = (changes) => _tellLibrary(changes);
     _player
       ..addListener(_changed)
@@ -132,6 +141,7 @@ class Connect extends ChangeNotifier {
   final Player _player;
   final Settings _settings;
   final SharedPreferences _prefs;
+  final Vault _vault;
   final String name;
 
   /// Kept the same as that of the listener's other devices.
@@ -148,10 +158,10 @@ class Connect extends ChangeNotifier {
 
   /// The keys shared with those let in. (`connectKeys` were 1.1's, which went over the
   /// network as they are.)
-  late final Map<String, String> _keys = (jsonDecode(_prefs.getString('connectSealedKeys') ?? '{}') as Map).cast();
+  late final Map<String, String> _keys = (jsonDecode(_vault.get('connectSealedKeys') ?? '{}') as Map).cast();
   void _learn(String id, String key) {
     _keys[id] = key;
-    unawaited(_prefs.setString('connectSealedKeys', jsonEncode(_keys)));
+    unawaited(_vault.set('connectSealedKeys', jsonEncode(_keys)));
   }
 
   /// Those whose library is kept the same as this one's, as far as this end goes.
@@ -742,9 +752,7 @@ class Connect extends ChangeNotifier {
   void _tell() {
     if (!_links.any((l) => l.ready)) return;
     if (Platform.isAndroid) {
-      unawaited(
-        _channel.invokeMethod<double>('volume').then<void>((v) => _volume = v ?? _volume, onError: (_) {}),
-      );
+      unawaited(_channel.invokeMethod<double>('volume').then<void>((v) => _volume = v ?? _volume, onError: (_) {}));
     }
     final away = _target != null;
     final (tracks, index) = away ? (const <Track>[], 0) : _part();
@@ -762,8 +770,7 @@ class Connect extends ChangeNotifier {
     final now = DateTime.now();
     if (_told case final t?) {
       final was = t.state['pos']! as int;
-      final expected =
-          was + (state['playing'] == true && !loading ? now.difference(t.at).inMilliseconds : 0);
+      final expected = was + (state['playing'] == true && !loading ? now.difference(t.at).inMilliseconds : 0);
       if (t.queue == queue &&
           state.entries.every((e) => t.state[e.key] == e.value) &&
           (expected - pos).abs() < 700 &&

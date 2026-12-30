@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 import 'music_api.dart';
+import 'vault.dart';
 import 'words.dart';
 
 class _Play {
@@ -29,12 +30,15 @@ class _Play {
 ///
 /// Last.fm needs an API key, which this app hasn't one of: the listener enters their own.
 class Scrobbler extends ChangeNotifier {
-  Scrobbler(this._prefs, {http.Client? client}) : _http = client ?? http.Client();
+  Scrobbler(this._prefs, {Vault? vault, http.Client? client})
+    : _vault = vault ?? Vault(_prefs),
+      _http = client ?? http.Client();
   final SharedPreferences _prefs;
+  final Vault _vault;
   final http.Client _http;
 
   String? _get(String k) {
-    final v = _prefs.getString(k);
+    final v = _vault.get(k);
     return v == null || v.isEmpty ? null : v;
   }
 
@@ -48,7 +52,7 @@ class Scrobbler extends ChangeNotifier {
 
   Future<void> setLastfmKey(String key, String secret) async {
     await _prefs.setString('lastfmKey', key.trim());
-    await _prefs.setString('lastfmSecret', secret.trim());
+    await _vault.set('lastfmSecret', secret.trim());
     notifyListeners();
   }
 
@@ -79,7 +83,7 @@ class Scrobbler extends ChangeNotifier {
       try {
         final s = (await _lastfm('auth.getSession', {'token': token}))['session'] as Map<String, dynamic>;
         await _prefs.setString('lastfmUser', s['name'] as String);
-        await _prefs.setString('lastfmSession', s['key'] as String);
+        await _vault.set('lastfmSession', s['key'] as String);
         return notifyListeners();
       } on LastfmError catch (e) {
         if (e.code != 14) rethrow; // 14: not allowed yet.
@@ -120,7 +124,7 @@ class Scrobbler extends ChangeNotifier {
     if (v is! Map || v['valid'] != true) throw MusicException(tr('settings-listenbrainz-token-refused'));
     await _prefs.setString('brainzRoot', root);
     await _prefs.setString('brainzUser', '${v['user_name']}');
-    await _prefs.setString('brainzToken', token);
+    await _vault.set('brainzToken', token);
     notifyListeners();
   }
 
@@ -128,7 +132,7 @@ class Scrobbler extends ChangeNotifier {
 
   Future<void> _forget(List<String> keys) async {
     for (final k in keys) {
-      await _prefs.remove(k);
+      await _vault.remove(k);
     }
     notifyListeners();
   }

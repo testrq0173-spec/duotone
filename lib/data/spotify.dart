@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'library.dart';
 import 'models.dart';
 import 'music_api.dart';
+import 'vault.dart';
 import 'words.dart';
 
 class SpotifyTrack {
@@ -48,8 +49,11 @@ String spotifyId(String link) {
 /// public ones without an account, and with the listener's `sp_dc` cookie their Liked
 /// Songs and private ones.
 class Spotify {
-  Spotify(this._prefs, {http.Client? client}) : _http = client ?? http.Client();
+  Spotify(this._prefs, {Vault? vault, http.Client? client})
+    : _vault = vault ?? Vault(_prefs),
+      _http = client ?? http.Client();
   final SharedPreferences _prefs;
+  final Vault _vault;
   final http.Client _http;
 
   static const _agent =
@@ -58,10 +62,10 @@ class Spotify {
     44, 55, 47, 42, 70, 40, 34, 114, 76, 74, 50, 111, 120, 97, 75, 76, 94, 102, 43, 69, 49, 120, 118, 80, 64, 78, //
   ];
 
-  bool get signedIn => (_prefs.getString('spDc') ?? '').isNotEmpty;
+  bool get signedIn => (_vault.get('spDc') ?? '').isNotEmpty;
   Future<void> setCookie(String v) async {
     v = v.trim();
-    await _prefs.setString('spDc', v.startsWith('sp_dc=') ? v.substring(6).split(';').first : v);
+    await _vault.set('spDc', v.startsWith('sp_dc=') ? v.substring(6).split(';').first : v);
   }
 
   late String _token, _clientToken, _version;
@@ -111,7 +115,7 @@ class Spotify {
   Future<(String, String)> _accessToken(String device) async {
     final ((version, secret), now) = await (_secret(), _clock()).wait;
     final code = spotifyCode(secret, now);
-    final cookie = _prefs.getString('spDc') ?? '';
+    final cookie = _vault.get('spDc') ?? '';
     final r = await _get(
       Uri.https('open.spotify.com', '/api/token', {
         'reason': 'init',

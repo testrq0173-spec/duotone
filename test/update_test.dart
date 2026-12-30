@@ -84,6 +84,16 @@ void main() {
     expect((installed.length, downloads), (2, 1));
   });
 
+  test('a download is never installed that GitHub gives no hash of', () async {
+    final r = _release('1.2.0', apk);
+    ((r['assets'] as List).last as Map).remove('digest');
+    final u = updater([r]);
+    await u.check();
+    await u.install();
+    expect(u.state, UpdateState.failed);
+    expect(installed, isEmpty);
+  });
+
   test('a damaged download is never installed', () async {
     final u = updater([_release('1.2.0', apk)], sent: List.filled(apk.length, 7));
     await u.check();

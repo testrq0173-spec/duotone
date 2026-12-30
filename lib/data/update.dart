@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 /// This app's version, the same as in pubspec.yaml (a test holds them together).
-const appVersion = '1.3.0';
+const appVersion = '1.3.1';
 
 const _releases = 'https://api.github.com/repos/testrq0173-spec/duotone/releases?per_page=30';
 const _channel = MethodChannel('duotone/update');
@@ -85,7 +85,10 @@ class Updater extends ChangeNotifier {
     _to(UpdateState.checking);
     try {
       final r = await _http
-          .get(Uri.parse(_releases), headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'Duotone/$version'})
+          .get(
+            Uri.parse(_releases),
+            headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'Duotone/$version'},
+          )
           .timeout(const Duration(seconds: 15));
       if (r.statusCode != 200) throw HttpException('GitHub ${r.statusCode}');
       release = pick(jsonDecode(utf8.decode(r.bodyBytes)) as List, version);
@@ -145,7 +148,8 @@ class Updater extends ChangeNotifier {
 
   static Future<bool> _right(File file, Release r) async {
     if (!file.existsSync() || file.lengthSync() != r.size) return false;
-    return r.sha256 == null || (await sha256.bind(file.openRead()).first).toString() == r.sha256;
+    // What can't be checked isn't installed.
+    return r.sha256 != null && (await sha256.bind(file.openRead()).first).toString() == r.sha256;
   }
 
   void _to(UpdateState s) {
