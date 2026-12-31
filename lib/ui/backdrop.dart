@@ -10,6 +10,7 @@ import 'package:flutter/scheduler.dart';
 import '../data/preset.dart';
 import '../data/settings.dart';
 import '../player/player.dart';
+import 'common.dart';
 import 'look.dart';
 
 const _size = 64;
@@ -75,7 +76,7 @@ class Artwork extends ChangeNotifier {
     final url = _player.current?.art(120);
     if (url == null || url == _url) return;
     _url = url;
-    final stream = CachedNetworkImageProvider(url).resolve(ImageConfiguration.empty);
+    final stream = CachedNetworkImageProvider(url, cacheManager: covers).resolve(ImageConfiguration.empty);
     late final ImageStreamListener l;
     l = ImageStreamListener(
       (info, _) async {

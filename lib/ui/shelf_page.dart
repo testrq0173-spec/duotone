@@ -15,6 +15,7 @@ class ShelfPage extends StatelessWidget {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(title)),
     body: Loaded<Shelf>(
+      known: () => Services.of(context).api.known(() => Services.of(context).api.page(link)),
       load: () => Services.of(context).api.page(link),
       builder: (_, shelves) => shelves.length == 1 && shelves.single.tracks.isEmpty
           ? CollectionGrid(shelves.single.collections)

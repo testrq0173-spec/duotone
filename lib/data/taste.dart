@@ -64,6 +64,9 @@ class Taste extends ChangeNotifier {
 
   bool get isEmpty => _songs.isEmpty && liked().isEmpty;
 
+  /// Whether [t] is likely heard again: it's liked, or was heard through before.
+  bool returnsTo(Track t) => (_songs[t.id]?.plays ?? 0) >= 1 || liked().any((l) => l.id == t.id);
+
   /// [t] was heard up to [part] of its length. [skipped]: the listener went on to the next.
   void heard(Track t, double part, {bool skipped = false}) {
     if (t.episode) return;

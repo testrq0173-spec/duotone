@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../data/library.dart';
 import '../data/load_log.dart';
 import '../data/models.dart';
+import '../data/page_cache.dart';
 import '../data/preset.dart';
 import '../data/words.dart';
 import 'app.dart';
@@ -20,6 +22,9 @@ String clock(Duration d) {
   final m = d.inMinutes % 60;
   return d.inHours > 0 ? '${d.inHours}:${m.toString().padLeft(2, '0')}:$s' : '$m:$s';
 }
+
+/// The covers on the phone. Home alone has a few hundred, and the package keeps 200 unless told.
+final covers = CacheManager(Config('covers', stalePeriod: const Duration(days: 60), maxNrOfCacheObjects: 3000));
 
 class Cover extends StatelessWidget {
   const Cover(this.url, {super.key, this.size, this.radius});
@@ -47,6 +52,9 @@ class Cover extends StatelessWidget {
             ? empty
             : CachedNetworkImage(
                 imageUrl: url!,
+                cacheManager: covers,
+                // No larger in memory than it's shown, so that more of them stay there.
+                memCacheHeight: size == null ? null : (size! * MediaQuery.devicePixelRatioOf(context)).ceil(),
                 fit: BoxFit.cover,
                 fadeInDuration: const Duration(milliseconds: 150),
                 placeholder: (_, _) => ColoredBox(color: scheme.surfaceContainerHighest),
@@ -517,13 +525,16 @@ class _NameDialogState extends State<_NameDialog> {
 
 /// Shows what [load] brings, a way to try again when it fails, and [empty] for nothing.
 class Loaded<T> extends StatefulWidget {
-  const Loaded({super.key, required this.load, required this.builder, this.empty, this.last, this.renewed});
+  const Loaded({super.key, required this.load, required this.builder, this.empty, this.last, this.known, this.renewed});
   final Future<List<T>> Function() load;
   final Widget Function(BuildContext, List<T>) builder;
   final String? empty;
 
   /// What there was last time, shown until [load] is done.
   final List<T>? last;
+
+  /// The same, where it has to be looked for.
+  final Future<List<T>?> Function()? known;
 
   /// Tells when to load again.
   final Listenable? renewed;
@@ -541,6 +552,9 @@ class _LoadedState<T> extends State<Loaded<T>> with AutomaticKeepAliveClientMixi
   Object? _error;
   bool _busy = false;
 
+  /// What's [Loaded.known] is still being looked for, which takes a moment.
+  late bool _looking = widget.known != null;
+
   /// After a failure it's tried again by itself, less and less often.
   Timer? _soon;
   int _failed = 0;
@@ -551,7 +565,17 @@ class _LoadedState<T> extends State<Loaded<T>> with AutomaticKeepAliveClientMixi
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.renewed?.addListener(_load);
+    if (_looking) unawaited(_recall());
     unawaited(_load());
+  }
+
+  Future<void> _recall() async {
+    final known = await widget.known!().onError<Object>((_, _) => null);
+    if (!mounted) return;
+    setState(() {
+      _looking = false;
+      if (known != null && known.isNotEmpty) _data ??= known;
+    });
   }
 
   @override
@@ -601,7 +625,7 @@ class _LoadedState<T> extends State<Loaded<T>> with AutomaticKeepAliveClientMixi
     super.build(context);
     final data = _data;
     if (data != null && data.isNotEmpty) {
-      return RefreshIndicator(onRefresh: _load, child: widget.builder(context, data));
+      return RefreshIndicator(onRefresh: () => Ask.anew.run(_load), child: widget.builder(context, data));
     }
     if (_error != null) {
       return Notice(
@@ -610,7 +634,7 @@ class _LoadedState<T> extends State<Loaded<T>> with AutomaticKeepAliveClientMixi
         action: FilledButton(style: Glass.of(context).button, onPressed: _again, child: Text(tr('ui-try-again'))),
       );
     }
-    if (data == null) return const Center(child: CircularProgressIndicator());
+    if (data == null) return _looking ? const SizedBox.expand() : const Center(child: CircularProgressIndicator());
     return Notice(icon: Icons.music_off_rounded, text: widget.empty ?? tr('nav-empty'));
   }
 }

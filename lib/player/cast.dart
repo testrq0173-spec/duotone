@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:multicast_dns/multicast_dns.dart';
 
-import '../data/downloads.dart';
+import '../data/fetch_audio.dart';
 import '../data/models.dart';
 
 /// A Chromecast, a speaker or TV with Cast built in, or a group of them.

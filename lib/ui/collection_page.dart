@@ -20,6 +20,7 @@ class CollectionPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(actions: [SaveButton(c)]),
       body: Loaded<Track>(
+        known: () => api.known(() => api.collection(c)),
         load: () => api.collection(c),
         empty: tr('nav-empty'),
         builder: (_, tracks) {

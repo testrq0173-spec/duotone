@@ -1,3 +1,4 @@
-- Safer updates: a new version that can't be checked against its fingerprint is not installed
-- On the PC, newer versions of the parts that read what comes from the internet
-- On the phone, Spotify, Last.fm and ListenBrainz sign-ins are now kept encrypted
+- Playlists, albums, artists, Explore and searches you opened before are there at once, also without a connection
+- Covers stay on the phone instead of loading again
+- Songs you like or come back to are kept on the phone, so they start sooner and use less data
+- Lyrics you have seen open at once

@@ -17,6 +17,7 @@ class ArtistScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(actions: [SaveButton(artist)]),
       body: Loaded<ArtistPage>(
+        known: () => s.api.known(() async => [await s.api.artist(artist.browseId)]),
         load: () async => [await s.api.artist(artist.browseId)],
         builder: (context, pages) {
           final page = pages.single;

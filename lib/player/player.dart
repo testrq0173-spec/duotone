@@ -15,6 +15,7 @@ import '../data/load_log.dart';
 import '../data/models.dart';
 import '../data/music_api.dart';
 import '../data/settings.dart';
+import '../data/song_cache.dart';
 import '../data/sponsorblock.dart';
 import '../data/taste.dart';
 import '../data/words.dart';
@@ -27,8 +28,16 @@ import 'play_queue.dart';
 /// A song's address is looked up when its turn comes, as it only works for a few hours;
 /// the next song's is looked up ahead so skipping is quick.
 class Player extends BaseAudioHandler with ChangeNotifier {
-  Player(this._api, this._settings, this._downloads, this._sponsor, this._prefs, {this.onPlayed, Taste? taste})
-    : _taste = taste ?? Taste(_prefs) {
+  Player(
+    this._api,
+    this._settings,
+    this._downloads,
+    this._sponsor,
+    this._prefs, {
+    this.onPlayed,
+    Taste? taste,
+    this.kept,
+  }) : _taste = taste ?? Taste(_prefs) {
     _restore();
     _settings.addListener(_applySettings);
     _applySettings();
@@ -40,6 +49,10 @@ class Player extends BaseAudioHandler with ChangeNotifier {
   final Downloads _downloads;
   final SponsorBlock _sponsor;
   final SharedPreferences _prefs;
+
+  /// Songs heard often, if they're kept.
+  final SongCache? kept;
+  Timer? _keepSoon;
 
   /// A song started playing.
   final void Function(Track)? onPlayed;
@@ -96,6 +109,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
   int _turn = 0;
   bool _loading = false;
   bool _wanted = false;
+
   /// How often this song has been tried again.
   int _tries = 0;
   static const _waits = [Duration.zero, Duration(milliseconds: 1500), Duration(seconds: 4)];
@@ -269,7 +283,13 @@ class Player extends BaseAudioHandler with ChangeNotifier {
       d
         ..loudness = saved.loudnessDb
         ..source = CastSource.file(saved.file);
+    } else if (_tries == 0 ? kept?.of(id) : null case final k?) {
+      source = AudioSource.file(k.file.path);
+      d
+        ..loudness = k.loudness
+        ..source = CastSource.file(k.file);
     } else {
+      kept?.drop(id); // It's here again because it didn't play.
       final s = await _stream(id, sure: _tries > 0);
       final headers = {'User-Agent': s.userAgent};
       source = s.hls
@@ -804,6 +824,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
       _hearing = track;
       if (at < const Duration(seconds: 1) || track.episode) onPlayed?.call(track);
       _prefetchNext();
+      _keepIfLoved(track);
       _remember();
       if (_settings.sponsorBlock) unawaited(_findSegments(track, turn));
       if (_mayFindMore) unawaited(_findMore());
@@ -840,7 +861,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
     final next = _queue.following(ended: false);
     final offline = e is http.ClientException || e is TimeoutException || e is IOException;
     // Without a connection the next one won't play either, unless it's downloaded.
-    final may = !offline || (next != null && _downloads.isSaved(_queue.tracks[next]));
+    final may = !offline || (next != null && _isHere(_queue.tracks[next]));
     if (++_failedInRow < 3 && next != null && may && _wanted && _guest == null) {
       _queue.jumpTo(next);
       return _start();
@@ -864,7 +885,7 @@ class Player extends BaseAudioHandler with ChangeNotifier {
   /// Looks up the song that was left off, so Play finds it ready.
   void warmUp() {
     final t = current;
-    if (t != null && !_downloads.isSaved(t)) unawaited(_stream(t.id).then((_) {}, onError: (_) {}));
+    if (t != null && !_isHere(t)) unawaited(_stream(t.id).then((_) {}, onError: (_) {}));
   }
 
   Future<AudioStream> _stream(String id, {bool sure = false}) async {
@@ -881,9 +902,23 @@ class Player extends BaseAudioHandler with ChangeNotifier {
     return _streams[id] = _api.stream(id, sure: sure);
   }
 
+  /// A song that's likely heard again is fetched beside playing it, once it's under way.
+  void _keepIfLoved(Track t) {
+    _keepSoon?.cancel();
+    final kept = this.kept;
+    if (kept == null || _settings.saveData || t.episode || !_taste.returnsTo(t)) return;
+    if ((t.duration ?? Duration.zero) > const Duration(minutes: 12) || _isHere(t)) return;
+    _keepSoon = Timer(const Duration(seconds: 20), () {
+      if (current == t && playing) unawaited(kept.keep(t.id, () => _stream(t.id)));
+    });
+  }
+
+  /// Plays without a connection.
+  bool _isHere(Track t) => _downloads.isSaved(t) || (kept?.has(t.id) ?? false);
+
   void _prefetchNext() {
     final next = _queue.following(ended: false);
-    if (next == null || next == _queue.index || _downloads.isSaved(_queue.tracks[next])) return;
+    if (next == null || next == _queue.index || _isHere(_queue.tracks[next])) return;
     unawaited(_stream(_queue.tracks[next].id).then((_) {}, onError: (_) {}));
   }
 

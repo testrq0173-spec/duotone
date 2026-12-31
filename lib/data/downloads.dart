@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'fetch_audio.dart';
 import 'models.dart';
 import 'music_api.dart';
 import 'words.dart';
@@ -110,7 +111,7 @@ class Downloads extends ChangeNotifier {
     final out = part.openWrite();
     var whole = false;
     try {
-      whole = s.hls ? await _segments(s, out) : await _file(s, out);
+      whole = await fetchAudio(_http, s, out, cancelled: () => _cancel, progress: _show);
     } finally {
       await out.close();
       if (!whole && part.existsSync()) await part.delete();
@@ -120,55 +121,6 @@ class Downloads extends ChangeNotifier {
     _saved[t.id] = Saved(t, file, file.lengthSync(), s.loudnessDb);
     _store();
     notifyListeners();
-  }
-
-  /// In pieces, so a dropped connection fails soon and the server doesn't slow it down.
-  /// False when cancelled, as for [_segments].
-  Future<bool> _file(AudioStream s, IOSink out) async {
-    final size = s.size;
-    if (size == null) throw MusicException(tr('backend-unexpected-reply'));
-    const piece = 2 << 20;
-    var done = 0;
-    while (done < size) {
-      if (_cancel) return false;
-      final end = done + piece < size ? done + piece : size;
-      final r = await _http
-          .send(
-            http.Request('GET', s.url)..headers.addAll({'User-Agent': s.userAgent, 'Range': 'bytes=$done-${end - 1}'}),
-          )
-          .timeout(const Duration(seconds: 15));
-      if (r.statusCode != 206 && !(r.statusCode == 200 && done == 0 && end == size)) {
-        throw MusicException(tr('backend-http-status', {'status': r.statusCode}));
-      }
-      await for (final chunk in r.stream.timeout(const Duration(seconds: 20))) {
-        out.add(chunk);
-        done += chunk.length;
-        _show(done / size);
-      }
-      if (done < end) throw MusicException(tr('backend-unreachable'));
-    }
-    return !_cancel;
-  }
-
-  /// A song served as HLS: its AAC segments, put together as one file.
-  Future<bool> _segments(AudioStream s, IOSink out) async {
-    Future<http.Response> get(Uri url) async {
-      final r = await _http.get(url, headers: {'User-Agent': s.userAgent}).timeout(const Duration(seconds: 20));
-      if (r.statusCode != 200) throw MusicException(tr('backend-http-status', {'status': r.statusCode}));
-      return r;
-    }
-
-    final list = [
-      for (final l in const LineSplitter().convert((await get(s.url)).body))
-        if (l.trim().isNotEmpty && !l.startsWith('#')) s.url.resolve(l.trim()),
-    ];
-    if (list.isEmpty) throw MusicException(tr('backend-unexpected-reply'));
-    for (final (i, url) in list.indexed) {
-      if (_cancel) return false;
-      out.add(withoutId3((await get(url)).bodyBytes));
-      _show((i + 1) / list.length);
-    }
-    return !_cancel;
   }
 
   void _show(double progress) {
@@ -185,14 +137,4 @@ class Downloads extends ChangeNotifier {
         {'track': s.track.toJson(), 'file': '${s.track.id}.audio', 'bytes': s.bytes, 'loudness': s.loudnessDb},
     ]),
   );
-}
-
-/// HLS audio starts each segment with an ID3 tag for its timing, which has no place in the
-/// middle of a file.
-Uint8List withoutId3(Uint8List b) {
-  var at = 0;
-  while (b.length >= at + 10 && b[at] == 0x49 && b[at + 1] == 0x44 && b[at + 2] == 0x33) {
-    at += 10 + (b[at + 6] << 21 | b[at + 7] << 14 | b[at + 8] << 7 | b[at + 9]);
-  }
-  return Uint8List.sublistView(b, at < b.length ? at : b.length);
 }

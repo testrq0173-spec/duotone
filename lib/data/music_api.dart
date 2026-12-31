@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'load_log.dart';
 import 'models.dart';
+import 'page_cache.dart';
 import 'words.dart';
 
 /// Something the listener can be told in one line.
@@ -29,7 +30,7 @@ class Refusal extends MusicException {
 /// `innertube.rs` and `ytmapi.rs`). They're undocumented: when playback breaks for every
 /// song at once, compare the client profiles below with that project's or yt-dlp's.
 class MusicApi {
-  MusicApi({http.Client? client, this.region = 'IN', SharedPreferences? prefs})
+  MusicApi({http.Client? client, this.region = 'IN', SharedPreferences? prefs, this.pages})
     : _http = client ?? http.Client(),
       _own = client == null,
       _prefs = prefs {
@@ -39,6 +40,9 @@ class MusicApi {
   http.Client _http;
   final bool _own;
   final SharedPreferences? _prefs;
+
+  /// Where answers are kept, if they are.
+  final PageCache? pages;
 
   /// The country whose charts, home page and new releases are shown.
   String region;
@@ -187,23 +191,71 @@ class MusicApi {
   }
 
   /// How long after a refusal the same is asked again, as ytm-rs does.
-  static const _again = [
-    Duration(milliseconds: 500),
-    Duration(milliseconds: 1500),
-    Duration(milliseconds: 3000),
-  ];
+  static const _again = [Duration(milliseconds: 500), Duration(milliseconds: 1500), Duration(milliseconds: 3000)];
+
+  /// For how long an answer is as good as a new one; null for those that aren't kept: the
+  /// radio, so that it isn't the same each time, and home, which is kept as it's shown.
+  static Duration? _fresh(String endpoint, Map<String, dynamic> body) {
+    final id = '${body['browseId'] ?? ''}';
+    return switch (endpoint) {
+      'next' => body.containsKey('playlistId') ? null : const Duration(hours: 12),
+      'search' => const Duration(hours: 1),
+      'browse' when id == 'FEmusic_home' => null,
+      'browse' when id.startsWith('MPRE') => const Duration(days: 7),
+      'browse' when id.startsWith('MPLY') => const Duration(days: 30),
+      'browse' when id.startsWith('MPTR') => const Duration(hours: 12),
+      'browse' when id.startsWith('UC') => const Duration(hours: 6),
+      'browse' when id.startsWith('FEmusic_moods') => const Duration(hours: 12),
+      'browse' => const Duration(minutes: 30),
+      _ => null,
+    };
+  }
+
+  /// An empty page now and then isn't worth keeping.
+  static final _something = RegExp(
+    'musicResponsiveListItemRenderer|musicTwoRowItemRenderer|musicNavigationButtonRenderer|'
+    'playlistPanelVideoRenderer|musicDescriptionShelfRenderer',
+  );
+
+  static Map<String, dynamic> _read(List<int> bytes) => jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+
+  /// What [f] gave the last time, however long ago; null if it isn't all kept.
+  Future<T?> known<T>(Future<T> Function() f) async {
+    if (pages == null) return null;
+    try {
+      return await Ask.kept.run(f);
+    } on NotKept {
+      return null;
+    } catch (e) {
+      noteLoad('kept page: $e');
+      return null;
+    }
+  }
 
   Future<Map<String, dynamic>> _call(
     String endpoint,
     Map<String, dynamic> body, {
     String? hl,
     int again = 3,
+    bool keep = true,
   }) async {
+    final (ask, pages) = (Ask.now, this.pages);
+    final fresh = keep && pages != null ? _fresh(endpoint, body) : null;
+    final key = '$endpoint ${jsonEncode(body)} ${hl ?? language} $region $restricted';
+    if (fresh != null && ask != Ask.anew) {
+      final known = await pages!.read(key, ask == Ask.kept ? null : fresh);
+      if (known != null) return _read(known);
+    }
+    if (ask == Ask.kept) throw const NotKept();
     for (var n = 0; ; n++) {
       await _web();
       final r = await _ask(endpoint, () => _post(endpoint, body, hl));
       final status = r.statusCode;
-      if (status == 200) return jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      if (status == 200) {
+        final got = _read(r.bodyBytes);
+        if (fresh != null && _something.hasMatch(r.body)) unawaited(pages!.write(key, r.bodyBytes));
+        return got;
+      }
       noteLoad('$endpoint: refused, $status');
       if (const {400, 401, 403}.contains(status) && _forget()) continue;
       if (n >= again || !(const {400, 401, 403, 429}.contains(status) || status >= 500)) {
@@ -273,7 +325,7 @@ class MusicApi {
       final token = _continuation(page);
       if (token == null) break;
       try {
-        page = await _call('browse', {'continuation': token}, again: 0);
+        page = await _call('browse', {'continuation': token}, again: 0, keep: false);
       } catch (_) {
         break; // What came before is a page of its own.
       }

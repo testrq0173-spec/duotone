@@ -15,6 +15,7 @@ import 'package:music_mobile/data/preset.dart';
 import 'package:music_mobile/data/scrobble.dart';
 import 'package:music_mobile/data/settings.dart';
 import 'package:music_mobile/data/spotify.dart';
+import 'package:music_mobile/data/song_cache.dart';
 import 'package:music_mobile/data/sponsorblock.dart';
 import 'package:music_mobile/data/taste.dart';
 import 'package:music_mobile/data/translate.dart';
@@ -163,13 +164,14 @@ Future<({Player player, FakeApi api, Settings settings, Downloads downloads, Fak
   SharedPreferences prefs, {
   FakeApi? api,
   void Function(Track)? onPlayed,
+  SongCache? kept,
 }) async {
   api ??= FakeApi();
   final settings = Settings(prefs);
   final downloads = Downloads(prefs, api, Directory('${Directory.systemTemp.path}/duotone_none'));
   final sponsor = FakeSponsor();
   final taste = Taste(prefs);
-  final player = Player(api, settings, downloads, sponsor, prefs, onPlayed: onPlayed, taste: taste);
+  final player = Player(api, settings, downloads, sponsor, prefs, onPlayed: onPlayed, taste: taste, kept: kept);
   return (taste: taste, player: player, api: api, settings: settings, downloads: downloads, sponsor: sponsor);
 }
 

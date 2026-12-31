@@ -36,17 +36,23 @@ class ExplorePage extends StatelessWidget {
                 builder: (_) => TabBarView(
                   children: [
                     Loaded<Shelf>(
+                      known: () => api.known(api.newReleases),
                       load: api.newReleases,
                       builder: (_, shelves) => CollectionGrid([for (final s in shelves) ...s.collections]),
                     ),
                     Loaded<Shelf>(
+                      known: () => api.known(api.charts),
                       load: api.charts,
                       builder: (_, shelves) => ListView(
                         padding: const EdgeInsets.only(bottom: 24),
                         children: [for (final s in shelves) ShelfRow(s)],
                       ),
                     ),
-                    Loaded<MoodGroup>(load: api.moods, builder: (_, groups) => _Moods(groups)),
+                    Loaded<MoodGroup>(
+                      known: () => api.known(api.moods),
+                      load: api.moods,
+                      builder: (_, groups) => _Moods(groups),
+                    ),
                   ],
                 ),
               ),

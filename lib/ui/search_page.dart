@@ -48,6 +48,11 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
+  Future<List<Shelf>> _find(Services s) async {
+    final found = await s.api.search(_query, _kind);
+    return [if (found.tracks.isNotEmpty || found.collections.isNotEmpty) found];
+  }
+
   void _search(String q) {
     q = q.trim();
     if (q.isEmpty) return;
@@ -127,10 +132,8 @@ class _SearchPageState extends State<SearchPage> {
                   ? ListenableBuilder(listenable: s.library, builder: (_, _) => _before(s))
                   : Loaded<Shelf>(
                       key: ValueKey((_query, _kind)),
-                      load: () async {
-                        final found = await s.api.search(_query, _kind);
-                        return [if (found.tracks.isNotEmpty || found.collections.isNotEmpty) found];
-                      },
+                      known: () => s.api.known(() => _find(s)),
+                      load: () => _find(s),
                       empty: tr('nav-no-results'),
                       builder: (_, found) => ListView(
                         children: [

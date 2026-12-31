@@ -4,6 +4,7 @@ import 'dart:ui';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,10 +12,12 @@ import 'data/downloads.dart';
 import 'data/library.dart';
 import 'data/lyrics.dart';
 import 'data/music_api.dart';
+import 'data/page_cache.dart';
 import 'data/preset.dart';
 import 'data/scrobble.dart';
 import 'data/settings.dart';
 import 'data/spotify.dart';
+import 'data/song_cache.dart';
 import 'data/sponsorblock.dart';
 import 'data/taste.dart';
 import 'data/translate.dart';
@@ -37,7 +40,14 @@ Future<void> main() async {
   final settings = Settings(prefs, region: phone.countryCode ?? 'IN');
   await loadThemes();
   await useLanguage(languages.containsKey(settings.language) ? settings.language : closestLanguage(phone));
-  final api = MusicApi(region: settings.region, prefs: prefs);
+  final cache = (await getTemporaryDirectory()).path;
+  final pages = PageCache(Directory('$cache/pages'));
+  Timer(const Duration(seconds: 15), () {
+    unawaited(pages.tidy());
+    // Where the covers were until 1.3.1.
+    unawaited(Directory('$cache/libCachedImageData').delete(recursive: true).then((_) {}, onError: (Object _) {}));
+  });
+  final api = MusicApi(region: settings.region, prefs: prefs, pages: pages);
   final library = Library(prefs);
   final taste = Taste(prefs, liked: () => library.liked, recent: library.recent);
   final folder = Directory('${(await getApplicationSupportDirectory()).path}/downloads');
@@ -51,6 +61,7 @@ Future<void> main() async {
       SponsorBlock(),
       prefs,
       taste: taste,
+      kept: SongCache(Directory('$cache/songs')),
       onPlayed: (t) {
         library.played(t);
         scrobbler.started(t);
@@ -75,7 +86,8 @@ Future<void> main() async {
   player.onSeek = jam.seeked;
   final connect = Connect(player, settings, prefs, name: await deviceName(), library: library, vault: vault);
   HomeWidget(player);
-  final lyrics = LyricsApi(plain: api.lyrics)..uses = settings.lyricsFrom;
+  final lyrics = LyricsApi(plain: api.lyrics, client: KeptClient(http.Client(), pages, const Duration(days: 14)))
+    ..uses = settings.lyricsFrom;
   settings.resumeOnOpen ? unawaited(player.play()) : player.warmUp();
   runApp(
     DuotoneApp(
